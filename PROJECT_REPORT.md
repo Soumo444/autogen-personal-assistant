@@ -1,7 +1,7 @@
 # Project Report — AutoGen Personal Assistant (free edition)
 
 **Location:** `D:\multi  agnents`
-**Status:** Complete and working - **73/73 tests pass**, web UI + API boot, a real
+**Status:** Complete and working - **76/76 tests pass**, web UI + API boot, a real
 end-to-end multi-agent run succeeded, and real `POST /chat` requests through the
 running server answered with live weather data and **live Gmail**.
 **Gmail + Google Calendar are connected and verified** (read, send, list, book).
@@ -21,7 +21,7 @@ running server answered with live weather data and **live Gmail**.
 | Slack needed a public URL/ngrok | **Socket Mode** — no tunnel, no public URL |
 | No UI | **Built-in web chat** at `/` (no CDN, works offline) |
 | Google missing → agent crash | **Graceful "not connected" messages**, rest keeps working |
-| 12 tests | **73 tests** |
+| 12 tests | **76 tests** |
 
 ---
 
@@ -140,7 +140,7 @@ no clock. Fixed in `app/agents/personal_agents.py`:
    cap or a dead provider.
 5. **Injected the factual date** into the task and every agent prompt.
 6. **Verified the fixes live**, then added regression tests for both.
-7. **Re-ran the suite**: 73 tests, all pass.
+7. **Re-ran the suite**: 76 tests, all pass.
 8. **Booted the server** and confirmed `/`, `/health`, `/info` (with the 10-model chain).
 
 ---
@@ -173,7 +173,7 @@ raises that a lot; local Ollama removes the limit entirely.
 
 | Verified | How |
 |---|---|
-| **73 unit/API tests** | `pytest -q` -> 73 passed |
+| **76 unit/API tests** | `pytest -q` -> 76 passed |
 | **Real end-to-end run** | `What's the weather in Kathmandu tomorrow?` completed |
 | **Real HTTP chat** | `POST /chat` → 200 in 27 s, live Kathmandu weather |
 | **Failover** | Logs show ERNIE 429 → Particle answered → `openrouter/free` answered |
@@ -336,4 +336,4 @@ re-registering the redirect URI when the URL changes.
 | Same request with `X-Forwarded-For` | `owner_mode: false` (tunnel isolation) |
 | `/auth/google/start` -> Google | 200 sign-in page, no `redirect_uri_mismatch`, PKCE present |
 | Cloudflare quick tunnel | URL issued; then `429 Tunnelstore` on an immediate restart (documented) |
-| Test suite | **73 passed**, including Google session isolation, fast-path routing and latency regressions |
+| Test suite | **76 passed**, including Google session isolation, fast-path routing and latency regressions |

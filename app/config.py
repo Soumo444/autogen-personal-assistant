@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 120
     # Let the local web UI log in without pasting API_KEY (loopback only).
     allow_local_token: bool = True
+    # Hosted deployments (Render, Fly, a VPS) put a proxy in front, so the
+    # request never looks local. This issues a per-browser session token to any
+    # visitor; Google data stays isolated by the ag_sid session.
+    allow_public_tokens: bool = False
+    # Guard the shared free LLM quota when the chat endpoint is public.
+    chat_max_per_minute: int = 12
 
     # ---- Logging ----
     log_dir: str = "logs"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -19,6 +20,24 @@ from app.services.slack_handler import handle_slack_event, is_actionable_event
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Rolling one-minute window per client IP. Only meaningful when the endpoint is
+# public: it keeps one visitor (or a bot) from draining the shared free LLM quota.
+_CHAT_HITS: dict[str, list[float]] = {}
+
+
+def _chat_rate_ok(ip: str) -> bool:
+    now = time.monotonic()
+    hits = [t for t in _CHAT_HITS.get(ip, ()) if now - t < 60.0]
+    if len(hits) >= settings.chat_max_per_minute:
+        _CHAT_HITS[ip] = hits
+        return False
+    hits.append(now)
+    _CHAT_HITS[ip] = hits
+    if len(_CHAT_HITS) > 2000:  # crude bound on memory for a long-running server
+        for stale in [k for k, v in _CHAT_HITS.items() if not v]:
+            _CHAT_HITS.pop(stale, None)
+    return True
 
 
 class ChatRequest(BaseModel):
@@ -63,6 +82,15 @@ async def chat(
     user: str = Depends(require_user),
 ) -> ChatResponse:
     uid = resolve_uid(user)
+    ip = http.client.host if http.client else "unknown"
+    if not _chat_rate_ok(ip):
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Too many messages from this address (limit "
+                f"{settings.chat_max_per_minute}/minute). Wait a minute and try again."
+            ),
+        )
     if uid and not google_auth.has_user_token(uid) and is_owner_device(http):
         # The owner's own machine: reuse .secrets/token.json so the local UI
         # needs no extra click. Never true for a tunnel/remote visitor.

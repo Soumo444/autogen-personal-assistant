@@ -102,9 +102,27 @@ def test_local_token_login_needs_no_credentials():
 
 def test_local_token_can_be_disabled(monkeypatch):
     monkeypatch.setattr(config.settings, "allow_local_token", False)
+    monkeypatch.setattr(config.settings, "allow_public_tokens", False)
     with _client() as client:
         response = client.get("/auth/local-token")
     assert response.status_code == 403
+
+
+def test_public_tokens_let_a_hosted_deploy_log_in(monkeypatch):
+    """Render puts a proxy in front, so no visitor request is ever loopback."""
+    monkeypatch.setattr(config.settings, "allow_local_token", False)
+    monkeypatch.setattr(config.settings, "allow_public_tokens", True)
+    with TestClient(app, client=("203.0.113.7", 45678)) as client:
+        response = client.get("/auth/local-token")
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+
+
+def test_public_tokens_stay_off_by_default(monkeypatch):
+    monkeypatch.setattr(config.settings, "allow_local_token", False)
+    monkeypatch.setattr(config.settings, "allow_public_tokens", False)
+    with TestClient(app, client=("203.0.113.7", 45678)) as client:
+        assert client.get("/auth/local-token").status_code == 403
 
 
 def test_local_token_authorizes_protected_routes():
@@ -113,3 +131,16 @@ def test_local_token_authorizes_protected_routes():
         response = client.get("/agents", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
     assert response.json()["orchestrator"] == "MagenticOneGroupChat"
+
+
+def test_chat_rate_limit_is_per_ip(monkeypatch):
+    """A public chat endpoint must not let one caller drain the free LLM quota."""
+    from app.api import routes
+
+    monkeypatch.setattr(config.settings, "chat_max_per_minute", 2)
+    routes._CHAT_HITS.clear()
+    assert routes._chat_rate_ok("198.51.100.1") is True
+    assert routes._chat_rate_ok("198.51.100.1") is True
+    assert routes._chat_rate_ok("198.51.100.1") is False
+    assert routes._chat_rate_ok("198.51.100.2") is True
+    routes._CHAT_HITS.clear()

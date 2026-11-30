@@ -58,19 +58,21 @@ async def issue_token(form: OAuth2PasswordRequestForm = Depends()) -> dict:
 async def local_token(request: Request, response: Response) -> dict:
     """Zero-paste login for the web UI.
 
-    Only loopback clients are allowed. The server binds to 127.0.0.1, so another
-    machine cannot reach this unless you deliberately expose the port (a tunnel
-    proxies from loopback, which is why a shared link also works).
-    Disable with ALLOW_LOCAL_TOKEN=false.
+    Two ways in:
+
+    * loopback browser (the normal local run, or a tunnel that proxies from it);
+    * ``ALLOW_PUBLIC_TOKENS=true`` for a hosted deployment behind a proxy
+      (Render and friends), where every request arrives from the proxy's IP.
+
+    Disable the local path with ALLOW_LOCAL_TOKEN=false.
 
     The token subject is a per-browser session id, not the shared API user. That
     id is what keys the Google token, so two visitors never share a mailbox.
     """
-    if not settings.allow_local_token:
-        raise HTTPException(status_code=403, detail="Local token login is disabled")
     host = request.client.host if request.client else ""
-    if host not in LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="Local access only")
+    allowed = (settings.allow_local_token and host in LOCAL_HOSTS) or settings.allow_public_tokens
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Local token login is disabled")
     sid = ensure_session(request, response)
     return _issue_token(sid)
 

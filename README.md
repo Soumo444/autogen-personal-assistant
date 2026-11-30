@@ -444,6 +444,14 @@ The repo ships a `render.yaml` Blueprint: free web service, Python 3.12,
 
 4. Open the service URL. `/health` should return `{"status":"ok"}`.
 
+The service is **open to anyone with the link**: `ALLOW_PUBLIC_TOKENS=true` lets
+the web UI obtain a per-browser session token behind Render's proxy (no visitor
+ever needs your `API_KEY`). Google data is still isolated per session — each
+visitor authorises their own account and can only read their own mail. To keep
+the shared free LLM quota from being drained, `/chat` is limited to
+`CHAT_MAX_PER_MINUTE` (default 12) per IP; set `ALLOW_PUBLIC_TOKENS=false` if you
+would rather share the site with only people who have the API key.
+
 Free-plan behaviour worth knowing:
 
 | Symptom | Why | What to do |

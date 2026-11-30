@@ -29,9 +29,14 @@ services:
         value: "true"
       - key: DEFAULT_TIMEZONE
         value: Asia/Kathmandu
-      # Public hosting: never hand out a token just because the request looks local.
+      # Public hosting: no loopback shortcut, but the UI still gets a per-browser
+      # session token (Google data stays isolated per session).
       - key: ALLOW_LOCAL_TOKEN
         value: "false"
+      - key: ALLOW_PUBLIC_TOKENS
+        value: "true"
+      - key: CHAT_MAX_PER_MINUTE
+        value: "12"
       - key: GOOGLE_OWNER_FALLBACK
         value: "false"
       # Render generates strong values at first deploy; reveal them in the
