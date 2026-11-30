@@ -420,3 +420,39 @@ Tavily beyond its free tier, or hosting.
 | `Google is not connected for this browser` | Click **Connect Google**; the saved owner token is only used on the owner's own machine |
 | Search "temporarily unavailable" | DuckDuckGo rate limit — retry, or add `TAVILY_API_KEY` |
 | Answers slow | Switch to `groq` (fastest) or `nemotron-3.5-lightning:free` |
+
+---
+
+## 11. Deploy to Render (free plan, no card)
+
+The repo ships a `render.yaml` Blueprint: free web service, Python 3.12,
+`uvicorn` bound to Render's `$PORT`, health check on `/health`.
+
+1. Open `https://render.com/deploy?repo=https://github.com/Soumo444/autogen-personal-assistant`
+   and sign in with GitHub. Render reads `render.yaml` and asks only for the
+   values marked `sync: false`.
+2. Paste the secrets:
+   - `GROQ_API_KEY` — required, free at https://console.groq.com/keys
+   - `GEMINI_API_KEY`, `OPENROUTER_API_KEY` — optional extra failover
+   - `GOOGLE_CLIENT_SECRET_JSON` — the *contents* of `.secrets/client_secret.json`
+     (never committed; the file is git-ignored)
+3. Add the new callback URL to the same OAuth client in Google Cloud Console:
+
+   ```
+   https://<your-service>.onrender.com/auth/google/callback
+   ```
+
+4. Open the service URL. `/health` should return `{"status":"ok"}`.
+
+Free-plan behaviour worth knowing:
+
+| Symptom | Why | What to do |
+|---|---|---|
+| First request after ~15 min idle takes 30–60 s | Free instances spin down | Keep a 10-minute ping on `/health`, or use a paid instance |
+| Google sign-in is forgotten after a redeploy | Free disk is ephemeral and visitor tokens live in `.secrets/users/` | Reconnect, or attach a paid disk and set `GOOGLE_USERS_DIR=/var/data/users` |
+| "Google OAuth client is missing" on the pill | `GOOGLE_CLIENT_SECRET_JSON` not set | Add the variable in Render → Environment, then redeploy |
+| 502 / port error | The app did not bind `$PORT` | Use the exact `startCommand` from `render.yaml` |
+
+The Cloudflare tunnel from section 4 is still handy for demos; Render gives a
+stable URL that survives your laptop sleeping.
+
