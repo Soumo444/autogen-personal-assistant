@@ -1,5 +1,12 @@
 # AutoGen Personal Assistant — 100% free stack
 
+### ▶ Live demo: **[autogen-assistant.onrender.com](https://autogen-assistant.onrender.com)**
+
+> Hosted on Render's free tier, so the first visit after ~15 minutes of inactivity
+> takes 30–60 seconds to wake up. Chat works immediately; Google sign-in needs the
+> callback URL registered (see [section 11](#11-deploy-to-render-free-plan-no-card)).
+
+
 A multi-agent assistant that **acts**: it reads Gmail, books Google Calendar events,
 checks live weather, and searches the web — orchestrated by AutoGen's
 `MagenticOneGroupChat`, reachable from a built-in web UI, Slack, or a JWT-protected API.
