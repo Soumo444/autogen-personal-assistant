@@ -1,0 +1,41 @@
+# Core orchestration (Magentic-One group chat)
+autogen-agentchat==0.7.5
+autogen-ext[openai]==0.7.5
+autogen-core==0.7.5
+
+# LLM client transport
+openai>=1.60.0
+
+# HTTP API layer
+fastapi==0.165.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.9
+
+# Config / validation
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+tzdata>=2024.1
+
+# Outbound HTTP (weather + search tools)
+httpx>=0.27.2
+tenacity>=9.0.0
+
+# Free, keyless search fallback
+ddgs>=9.0.0
+
+# Slack integration (async client needs aiohttp)
+slack-sdk==3.48.0
+aiohttp>=3.10.0
+
+# JWT bearer tokens for the HTTP API
+PyJWT>=2.9.0
+
+# Google Gmail + Calendar tools
+google-api-python-client==2.202.0
+google-auth>=2.35.0
+google-auth-httplib2>=0.2.0
+google-auth-oauthlib>=1.2.1
+
+# Dev / test
+pytest>=8.3.0
