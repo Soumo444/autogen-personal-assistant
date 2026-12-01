@@ -187,8 +187,21 @@ That is a complete working assistant with weather + web search, no other setup.
 1. https://console.cloud.google.com → new project.
 2. Enable **Gmail API** and **Google Calendar API**.
 3. OAuth consent screen → External → add your account as a **Test user**.
-4. Credentials → **OAuth client ID → Desktop app** → download JSON → save as
-   `.secrets/client_secret.json`.
+4. Credentials → **OAuth client ID** — pick the type that matches where it runs:
+   - **Desktop app** — local-only use; Google accepts `http://localhost` with no
+     extra configuration.
+   - **Web application** — required for any hosted copy (Render, tunnel). Under
+     *Authorized redirect URIs* add every callback you will use, for example
+     `http://localhost:8000/auth/google/callback` and
+     `https://<your-service>.onrender.com/auth/google/callback`.
+
+   Download the JSON and save it as `.secrets/client_secret.json` (or
+   `.secrets/client_secret_web.json`, which takes priority if both exist).
+
+   A *Desktop* client cannot use an `https://` callback — Google answers
+   `Error 400: redirect_uri_mismatch` and the redirect-URI field is not even
+   offered. If Connect Google fails on a hosted domain, this is the first thing
+   to check.
 5. Authorise once:
 
 ```powershell
