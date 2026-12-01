@@ -3,8 +3,10 @@
 ### ▶ Live demo: **[autogen-assistant.onrender.com](https://autogen-assistant.onrender.com)**
 
 > Hosted on Render's free tier, so the first visit after ~15 minutes of inactivity
-> takes 30–60 seconds to wake up. Chat works immediately; Google sign-in needs the
-> callback URL registered (see [section 11](#11-deploy-to-render-free-plan-no-card)).
+> takes 30–60 seconds to wake up. Chat works immediately. Signing in with Google shows
+> Google's "unverified app" notice once — free apps that request Gmail access cannot be
+> verified without Google's paid audit, so click **Advanced → Go to … (unsafe)**. That
+> warning is Google's, not the app's, and nothing is stored on the server.
 
 
 A multi-agent assistant that **acts**: it reads Gmail, books Google Calendar events,
@@ -14,6 +16,10 @@ checks live weather, and searches the web — orchestrated by AutoGen's
 **No paid services are required.** The LLM runs on OpenRouter's free tier; search
 falls back to DuckDuckGo with no key; weather needs no key; Slack has a tunnel-free
 mode; and the web UI is served locally.
+
+**Works on a phone.** The web UI is responsive: markdown tables collapse into
+labelled cards, long links wrap instead of scrolling sideways, the composer stays at
+the bottom, and agents are told to answer in short bullets rather than wide tables.
 
 ```
 Web UI / Slack / HTTP
