@@ -459,8 +459,9 @@ Tavily beyond its free tier, or hosting.
 | A friend's page says "Connect Google" | Expected: each visitor authorises their own account once; nobody needs Google Cloud |
 | Cloudflare `429 Tunnelstore request failed` | Quick tunnels are rate-limited per IP — wait a few minutes, or use `--provider ngrok` |
 | `Google is not connected for this browser` | Click **Connect Google**; the saved owner token is only used on the owner's own machine |
-| Search "temporarily unavailable" | DuckDuckGo rate limit — retry, or add `TAVILY_API_KEY` |
+| Search "temporarily unavailable" | Every free source is cooling down (a provider that fails is skipped for 10 minutes). Retry in a minute, or add `TAVILY_API_KEY` for the best quality |
 | Answers slow | Switch to `groq` (fastest) or `nemotron-3.5-lightning:free` |
+| Is my fix live? | `GET /info` returns `commit` — Render sets `RENDER_GIT_COMMIT` on every deploy |
 
 ---
 
