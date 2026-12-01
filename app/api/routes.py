@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -66,7 +67,9 @@ async def health() -> dict:
 
 @router.get("/info", tags=["system"])
 async def info() -> dict:
-    return {"name": "AutoGen Personal Assistant", **provider_summary()}
+    # Render injects the deployed commit, which makes "is my fix live?" a one-liner.
+    commit = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()[:7]
+    return {"name": "AutoGen Personal Assistant", "commit": commit, **provider_summary()}
 
 
 @router.get("/agents", tags=["system"])
