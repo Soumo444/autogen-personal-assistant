@@ -69,11 +69,29 @@ def current_session(request: Request) -> str:
     return sid if _SID_RE.match(sid) else ""
 
 
+def _normalise_loopback_host(host: str) -> str:
+    """Google's client has ``http://localhost:PORT`` registered, not ``127.0.0.1``.
+
+    Without this, opening the UI at http://127.0.0.1:8000 and clicking Connect
+    Google ends in ``redirect_uri_mismatch``. Proxy hosts (Render, tunnels) are
+    passed through untouched.
+    """
+    if host.startswith("[::1]"):
+        return "localhost" + host[len("[::1]") :]
+    name, sep, port = host.partition(":")
+    if name == "127.0.0.1":
+        return "localhost" + sep + port
+    return host
+
+
 def _base_url(request: Request) -> str:
     if settings.public_base_url:
         return settings.public_base_url.rstrip("/")
     proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    forwarded = request.headers.get("x-forwarded-host")
+    host = forwarded or request.headers.get("host") or request.url.netloc
+    if not forwarded:
+        host = _normalise_loopback_host(host)
     return f"{proto}://{host}"
 
 

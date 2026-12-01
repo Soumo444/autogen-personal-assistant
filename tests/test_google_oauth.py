@@ -183,3 +183,30 @@ def test_broken_env_client_config_is_ignored(tmp_path, monkeypatch):
     monkeypatch.setattr(config.settings, "google_client_secret_file", str(tmp_path / "none.json"))
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET_JSON", "{not json")
     assert google_oauth._env_client_config() is None
+
+
+def test_loopback_redirect_uses_localhost_not_127(web_client, monkeypatch):
+    """The OAuth client registers http://localhost:8000, never 127.0.0.1."""
+    from urllib.parse import parse_qs, urlparse
+
+    monkeypatch.setattr(config.settings, "public_base_url", "")
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/auth/google/start", follow_redirects=False)
+
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["redirect_uri"][0] == "http://localhost:8000/auth/google/callback"
+
+
+def test_proxy_host_is_not_rewritten(web_client, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    monkeypatch.setattr(config.settings, "public_base_url", "")
+    with TestClient(app, base_url="https://autogen-assistant.onrender.com") as client:
+        response = client.get(
+            "/auth/google/start",
+            headers={"x-forwarded-host": "autogen-assistant.onrender.com", "x-forwarded-proto": "https"},
+            follow_redirects=False,
+        )
+
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["redirect_uri"][0] == "https://autogen-assistant.onrender.com/auth/google/callback"
