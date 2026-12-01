@@ -101,6 +101,12 @@ How to act:
 - Weather: use a clear city name and report units, conditions and rain chance.
 - Current facts/news: search_web once with a well-formed query and cite the sources.
 
+Formatting (this is read on a phone):
+- Never use markdown tables. They are unreadable on a phone.
+- List emails/events one per line, e.g. `• Priya — "Subject" — 1-line summary`, and
+  keep message ids out unless the user asked for them.
+- Short paragraphs and bullets; no headings unless the answer has several sections.
+
 {_TURN_RULES}"""
 
 

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
 <title>AutoGen Personal Assistant</title>
 <style>
@@ -111,7 +111,13 @@
   .g-btn.on .gdot{background:var(--mint);box-shadow:0 0 10px 2px rgba(78,240,184,.7)}
   .g-btn.on #googleLabel{color:#b9ffe4}
   .g-btn b{font-weight:700;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  @media (max-width:720px){ .g-btn #googleLabel{display:none} }
+  .gicon{display:inline-flex;flex:0 0 auto;line-height:0}
+  .gicon svg{width:15px;height:15px;display:block}
+  /* Phones: the label does not fit, so show the Google mark plus the state dot. */
+  @media (max-width:720px){
+    .g-btn #googleLabel{display:none}
+    .g-btn{gap:6px;padding:7px 9px}
+  }
 
   /* ---------------------------------------------------------------- stage */
   main{position:relative;z-index:3;flex:1;overflow-y:auto;overflow-x:hidden;
@@ -350,12 +356,56 @@
   .btn.primary{background:linear-gradient(140deg,#9ef0ff,#4fd1ff 45%,#8b6bff);border:0;color:#04101f;font-weight:750}
 
   @media (max-width:720px){
+    html,body{overflow-x:hidden}
+    html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+    body{font-size:15px}
+    header{gap:8px;padding:10px 12px;flex-wrap:wrap}
+    .orb{width:34px;height:34px;flex:0 0 34px}
+    .orb b{font-size:10px}
+    .brand{flex:1 1 auto;min-width:0}
     .sub{display:none}
-    .model{max-width:40vw;font-size:11px}
-    .pill{padding:6px 10px;font-size:11px}
-    .col{max-width:86%}
+    .t-mid{display:none}
+    .title{font-size:14.5px}
+    .grow{display:none}
+    .pill{order:9;flex:1 1 100%;justify-content:flex-start;padding:5px 10px;font-size:11px}
+    .model{max-width:100%;font-size:11px}
+    .icon-btn{padding:7px 10px;font-size:12px}
+    .g-btn b{max-width:120px}
+    main{padding:16px 10px 190px}
     .hero{width:120px;height:120px}
     .hero .sat{animation-name:orbitSm}
+    .welcome h2{font-size:22px}
+    .welcome p{font-size:13px}
+    .welcome .legal{font-size:10.5px;gap:6px;flex-wrap:wrap;justify-content:center}
+    .chips{gap:8px}
+    .chip{font-size:12.5px;padding:9px 13px}
+    .msg{gap:8px}
+    .avatar{flex:0 0 28px;height:28px;font-size:9.5px;border-radius:9px}
+    .col{max-width:100%;width:100%}
+    .msg.user .col{max-width:92%}
+    .bubble{font-size:14.5px;padding:12px 12px;border-radius:16px}
+    .composer{padding:12px 10px calc(10px + env(safe-area-inset-bottom))}
+    .composer-inner{padding:6px 6px 6px 12px;border-radius:16px;gap:8px}
+    textarea{font-size:16px;min-height:38px;padding:8px 2px}
+    .send{flex:0 0 42px;width:42px;height:42px;border-radius:12px}
+    .send svg{width:17px;height:17px}
+    .hint{display:none}
+
+    /* Tables become stacked cards: five squeezed columns are unreadable on a phone. */
+    .md-table{border:0;overflow:visible;margin:8px 0}
+    .bubble table{display:block;width:100%;background:none;font-size:13.5px}
+    .bubble thead{display:none}
+    .bubble tbody{display:block}
+    .bubble tr{display:block;border:1px solid rgba(126,156,255,.18);border-radius:12px;
+      padding:8px 10px;margin:8px 0;background:rgba(10,16,32,.5)}
+    .bubble td{display:flex;gap:10px;border:0;padding:3px 0;min-width:0;overflow-wrap:anywhere}
+    .bubble td::before{content:attr(data-label);flex:0 0 34%;max-width:34%;color:#8fa3cc;
+      font-size:10.5px;letter-spacing:.5px;text-transform:uppercase;padding-top:2px}
+  }
+  @media (max-width:420px){
+    .title{font-size:13.5px}
+    .icon-btn{padding:6px 9px;font-size:11.5px}
+    .bubble{padding:11px 11px}
   }
   /* Short windows: keep the whole welcome block above the composer. */
   @media (max-height:780px){
@@ -385,7 +435,7 @@
 <header>
   <div class="orb" aria-hidden="true"><span></span><span></span><span></span><b>AG</b></div>
   <div class="brand">
-    <div class="title">AutoGen Personal Assistant</div>
+    <div class="title">AutoGen <span class="t-mid">Personal </span>Assistant</div>
     <div class="sub">Gmail · Calendar · Weather · Search</div>
   </div>
   <div class="grow"></div>
@@ -393,7 +443,8 @@
     <span class="dot" id="dot"></span>
     <span class="model" id="modelLabel">connecting…</span>
   </div>
-  <button class="icon-btn g-btn" id="googleBtn" title="Connect your own Gmail and Calendar">
+  <button class="icon-btn g-btn" id="googleBtn" title="Connect your own Gmail and Calendar" aria-label="Connect Google">
+    <span class="gicon" aria-hidden="true"><svg viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg></span>
     <span class="gdot" id="gdot"></span><span id="googleLabel">Connect Google</span>
   </button>
   <button class="icon-btn" id="clearBtn" title="Clear conversation">Clear</button>
@@ -654,7 +705,9 @@ function renderMarkdown(src) {
       const rows = [];
       while (i < lines.length && isTable(lines[i])) { rows.push(tableRow(lines[i])); i++; }
       const th = head.map(c => `<th>${inlineMd(c)}</th>`).join("");
-      const body = rows.map(r => `<tr>${r.map(c => `<td>${inlineMd(c)}</td>`).join("")}</tr>`).join("");
+      // data-label lets CSS turn each row into a labelled card on narrow screens.
+      const body = rows.map(r => `<tr>${head.map((h, idx) =>
+        `<td data-label="${esc(h)}">${inlineMd(r[idx] ?? "")}</td>`).join("")}</tr>`).join("");
       out.push(`<div class="md-table"><table><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table></div>`);
       continue;
     }
@@ -831,6 +884,10 @@ async function loadInfo() {
 
 /* ---------------------------------------------------------------- composer */
 const input = $("input");
+if (window.matchMedia("(max-width:720px)").matches) {
+  // The desktop placeholder is longer than a phone can show.
+  input.placeholder = "Ask anything…";
+}
 input.addEventListener("input", () => {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 180) + "px";

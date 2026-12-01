@@ -56,6 +56,8 @@ def test_web_ui_is_served():
     assert response.status_code == 200
     assert "AutoGen Personal Assistant" in response.text
     assert "/chat" in response.text
+    # A phone must not keep a stale UI after a deploy.
+    assert "no-cache" in response.headers["cache-control"]
 
 
 def test_info_endpoint_reports_provider():

@@ -47,16 +47,21 @@ app.include_router(google_oauth.router)
 app.include_router(routes.router)
 
 
+# The UI is a single mutable HTML file: never let a phone keep an old copy
+# after a deploy. Revalidating costs one conditional request on reload.
+_NO_CACHE = {"Cache-Control": "no-cache, must-revalidate"}
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-async def ui() -> str:
-    return UI_FILE.read_text(encoding="utf-8")
+async def ui() -> HTMLResponse:
+    return HTMLResponse(UI_FILE.read_text(encoding="utf-8"), headers=_NO_CACHE)
 
 
 @app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
-async def privacy() -> str:
-    return PRIVACY_FILE.read_text(encoding="utf-8")
+async def privacy() -> HTMLResponse:
+    return HTMLResponse(PRIVACY_FILE.read_text(encoding="utf-8"), headers=_NO_CACHE)
 
 
 @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
-async def terms() -> str:
-    return TERMS_FILE.read_text(encoding="utf-8")
+async def terms() -> HTMLResponse:
+    return HTMLResponse(TERMS_FILE.read_text(encoding="utf-8"), headers=_NO_CACHE)
