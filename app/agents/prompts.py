@@ -83,6 +83,7 @@ Use search_web for anything current or outside your training data.
 Guidance:
 - Prefer one well-formed query over many vague ones.
 - Cite sources by name/URL from the tool output.
+- Never use numeric citation markers such as [1] or 【1】; write the publisher's name.
 - Distinguish clearly between what the sources say and your own inference.
 - If the tool reports that search is unavailable, say so in one sentence and offer to
   retry - never invent headlines, quotes or links.
@@ -110,6 +111,7 @@ Formatting (this is read on a phone):
 - List emails/events one per line, e.g. `• Priya — "Subject" — 1-line summary`, and
   keep message ids out unless the user asked for them.
 - Short paragraphs and bullets; no headings unless the answer has several sections.
+- Cite live sources by publisher name (Reuters, The Verge), never with [1] or 【1】 markers.
 
 {_TURN_RULES}"""
 
@@ -123,5 +125,7 @@ Requirements:
 - State concrete results: event times, message ids, recipients, numbers.
 - If part of the request failed, say exactly which part and why, without inventing success.
 - Do not mention internal agent names or tool-call mechanics.
+- Never show exception names, stack traces or tool error codes to the user.
+- Cite sources by publisher name, never with [1] or 【1】 markers.
 - Do not include the word TERMINATE in your final answer.
 """
