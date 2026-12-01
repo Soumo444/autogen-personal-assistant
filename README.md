@@ -34,7 +34,7 @@ Web UI / Slack / HTTP
    ▼          ▼          ▼          ▼
 GmailAgent CalendarAgent WeatherAgent SearchAgent
    │          │          │          │
-Gmail API  Calendar   Open-Meteo  DuckDuckGo/Tavily
+Gmail API  Calendar   Open-Meteo  Google News / HN / SO / Tavily
 ```
 
 ---
@@ -44,7 +44,7 @@ Gmail API  Calendar   Open-Meteo  DuckDuckGo/Tavily
 | Component | Provider | Cost | Key needed |
 |---|---|---|---|
 | Orchestrator LLM | **OpenRouter** `baidu/ernie-5.5-flash-preview:free` | **Free** | 1 free key |
-| Web search | DuckDuckGo (fallback) / Tavily (optional) | **Free** | none |
+| Web search | Google News · Hacker News · Stack Overflow · Wikipedia (keyless) / Tavily (optional) | **Free** | none |
 | Weather | Open-Meteo | **Free** (non-commercial) | none |
 | Gmail + Calendar | Google APIs | **Free** | OAuth app (free) |
 | Slack | Events API or **Socket Mode** | **Free** | free app |
@@ -266,7 +266,7 @@ Notes:
 | Sharing publicly | Set `GOOGLE_OWNER_FALLBACK=false` for belt-and-braces isolation |
 | Google app in "Testing" | Only accounts you pre-add may sign in, and refresh tokens expire after ~7 days. Click **Publish app** once to fix both |
 | A friend sees "Access blocked: has not completed verification" | The app is still **Testing**. Click **Publish app** (Google Auth Platform → Audience). After that any Google account can sign in via *Advanced → Go to assistant (unsafe)* — no test-user list, no weekly re-consent, up to 100 users, free |
-| "Google hasn't verified this app" warning | Normal for an unverified personal app; click **Advanced → Go to assistant (unsafe)**. It disappears only after Google verification, which for Gmail scopes requires a paid CASA assessment |
+| "Google hasn't verified this app" warning | Google's screen, shown for every free app that requests Gmail/Calendar access. Click **Advanced → Go to … (unsafe) → Continue**. It cannot be removed without Google's paid CASA security audit; unverified apps are capped at 100 users |
 
 ### Slack — two ways, both free
 
@@ -293,8 +293,23 @@ Cloudflare Tunnel), then set **Event Subscriptions → Request URL** to
 
 ### Better search (optional)
 
-Tavily's free tier (1,000 credits/month) gives cleaner answers:
-`TAVILY_API_KEY=...`. Without it, DuckDuckGo is used automatically.
+Search works with **no key at all** by trying several free sources in order:
+
+1. **DuckDuckGo** (`ddgs`) — best general results, but it throttles cloud IPs, so it
+   often fails on Render.
+2. **Google News RSS** — fresh headlines and links, allowed from datacenter IPs.
+3. **Hacker News** (Algolia) — tech and news discussion.
+4. **Stack Overflow** — automatically preferred for programming questions.
+5. **Wikipedia** — encyclopedic facts.
+6. **DuckDuckGo HTML** — last resort (frequently bot-challenged).
+
+A provider that fails is skipped for 10 minutes instead of slowing every request, and
+answers are cached for 5 minutes. If every provider is down the assistant says plainly
+that it could not search instead of inventing results.
+
+For noticeably better answers, add Tavily's free tier (1,000 credits/month, no card):
+`TAVILY_API_KEY=...`. It is tried first and silently falls back to the free chain above
+when it fails or the quota is gone.
 
 ---
 

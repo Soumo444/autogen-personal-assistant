@@ -3,18 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+
+import pytest
 
 from app import config
-import importlib
 
 module = importlib.import_module("app.tools.search_tools")
 from app.tools.search_tools import search_tools
 
 
-def test_duckduckgo_fallback_when_no_tavily_key(monkeypatch):
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
     monkeypatch.setattr(config.settings, "tavily_api_key", "")
+    module._reset_health()
+    yield
+    module._reset_health()
+
+
+def _boom(query, max_results):
+    raise RuntimeError("blocked by the provider")
+
+
+def test_duckduckgo_when_it_works(monkeypatch):
     monkeypatch.setattr(
-        module, "_duckduckgo_sync", lambda q, n: [{"title": "Example", "href": "https://example.com", "body": "snippet"}]
+        module,
+        "_duckduckgo_sync",
+        lambda q, n: [{"title": "Example", "href": "https://example.com", "body": "snippet"}],
     )
 
     out = asyncio.run(search_tools.search_web("python asyncio", 3))
@@ -23,17 +38,90 @@ def test_duckduckgo_fallback_when_no_tavily_key(monkeypatch):
     assert "snippet" in out
 
 
+def test_falls_back_to_google_news_when_duckduckgo_fails(monkeypatch):
+    monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(
+        module,
+        "_google_news_sync",
+        lambda q, n: [
+            {
+                "title": "AI bubble deflating?",
+                "url": "https://news.google.com/rss/articles/abc",
+                "body": "Reuters · today",
+            }
+        ],
+    )
+
+    out = asyncio.run(search_tools.search_web("AI market bubble", 3))
+    assert "Google News" in out
+    assert "AI bubble deflating?" in out
+    assert "https://news.google.com" in out
+
+
+def test_hacker_news_is_used_before_wikipedia(monkeypatch):
+    monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_google_news_sync", _boom)
+    monkeypatch.setattr(
+        module,
+        "_hackernews_sync",
+        lambda q, n: [{"title": "Show HN: thing", "url": "https://example.org/hn", "body": "Hacker News"}],
+    )
+    monkeypatch.setattr(module, "_wikipedia_sync", _boom)
+
+    out = asyncio.run(search_tools.search_web("what is a cool project", 3))
+    assert "Hacker News" in out
+    assert "https://example.org/hn" in out
+
+
+def test_stack_overflow_is_preferred_for_code_questions(monkeypatch):
+    monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_google_news_sync", _boom)
+    monkeypatch.setattr(
+        module,
+        "_stackoverflow_sync",
+        lambda q, n: [{"title": "Why does asyncio do X?", "url": "https://stackoverflow.com/q/1", "body": "Stack Overflow"}],
+    )
+    monkeypatch.setattr(module, "_hackernews_sync", _boom)
+    monkeypatch.setattr(module, "_wikipedia_sync", _boom)
+
+    out = asyncio.run(search_tools.search_web("python asyncio task exception", 3))
+    assert "Stack Overflow" in out
+    assert "https://stackoverflow.com/q/1" in out
+
+
 def test_empty_query_is_rejected():
     out = asyncio.run(search_tools.search_web("   "))
     assert "required" in out
 
 
-def test_duckduckgo_failure_is_graceful(monkeypatch):
-    monkeypatch.setattr(config.settings, "tavily_api_key", "")
+def test_all_providers_failing_is_graceful(monkeypatch):
+    for name in (
+        "_duckduckgo_sync",
+        "_google_news_sync",
+        "_hackernews_sync",
+        "_wikipedia_sync",
+        "_stackoverflow_sync",
+        "_duckduckgo_html_sync",
+    ):
+        monkeypatch.setattr(module, name, _boom)
 
-    def boom(q, n):
-        raise RuntimeError("rate limited")
-
-    monkeypatch.setattr(module, "_duckduckgo_sync", boom)
-    out = asyncio.run(search_tools.search_web("anything", 3))
+    out = asyncio.run(search_tools.search_web("anything at all", 3))
     assert "temporarily unavailable" in out
+    # The model must not be handed a raw exception for the user to read.
+    assert "RuntimeError" not in out
+    assert "DDGSException" not in out
+
+
+def test_results_are_cached(monkeypatch):
+    calls = {"n": 0}
+
+    def counting(query, max_results):
+        calls["n"] += 1
+        return [{"title": "Cached", "href": "https://example.net", "body": "body"}]
+
+    monkeypatch.setattr(module, "_duckduckgo_sync", counting)
+
+    first = asyncio.run(search_tools.search_web("same query", 3))
+    second = asyncio.run(search_tools.search_web("same query", 3))
+    assert first == second
+    assert calls["n"] == 1

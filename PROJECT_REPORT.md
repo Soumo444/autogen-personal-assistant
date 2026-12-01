@@ -1,7 +1,7 @@
 # Project Report — AutoGen Personal Assistant (free edition)
 
 **Location:** `D:\multi  agnents`
-**Status:** Complete and working - **78/78 tests pass**, web UI + API boot, a real
+**Status:** Complete and working - **82/82 tests pass**, web UI + API boot, a real
 end-to-end multi-agent run succeeded, and real `POST /chat` requests through the
 running server answered with live weather data and **live Gmail**.
 **Gmail + Google Calendar are connected and verified** (read, send, list, book).
@@ -113,7 +113,7 @@ no clock. Fixed in `app/agents/personal_agents.py`:
 | `app/services/llm.py` | **Rewritten.** Provider registry, pacing, `FailoverChatCompletionClient`, candidate chain, model-mismatch guard | Keeps a free-tier assistant usable when a model is busy or capped |
 | `app/config.py` | `llm_failover`, `llm_failover_rounds`, `llm_failover_backoff`, `llm_include_ollama` | Tune failover without code edits |
 | `app/agents/personal_agents.py` | `_now_line()`, task context, date in prompts, failover metadata in `describe()` | Correct relative dates; visible diagnostics |
-| `app/tools/search_tools.py` | DuckDuckGo fallback | Search works with **zero keys** |
+| `app/tools/search_tools.py` | Free search chain | Search works with **zero keys** |
 | `app/tools/email_tools.py` | `GoogleNotConnected` handling | Missing OAuth must not kill a run |
 | `app/tools/calendar_tools.py` | Same, plus guarded create/fetch | Same reason |
 | `app/services/slack_handler.py` | Shared Events API + Socket Mode handler | One code path for both transports |
@@ -123,7 +123,7 @@ no clock. Fixed in `app/agents/personal_agents.py`:
 | `app/api/routes.py` | `/info`, provider-aware `/health` | Shows provider/model/failover state |
 | `tests/test_llm.py` | **Expanded** | Provider switching, JSON rules, failover switching, all-limited message |
 | `tests/test_context.py` | **New** | Proves the real date is injected |
-| `tests/test_search.py` | **New** | Proves DuckDuckGo fallback and graceful failure |
+| `tests/test_search.py` | **New** | Proves the free search chain and graceful failure |
 | `.env` / `.env.example` | Free defaults + failover settings | One key to start |
 
 ---
@@ -181,7 +181,7 @@ raises that a lot; local Ollama removes the limit entirely.
 | **Gemini key validity** | Key authenticates (models list returned); Google was 503/429 at test time |
 | **Date correctness** | "tomorrow" resolved to Tuesday, 2026-12-01 |
 | **Live weather** | Open-Meteo returned real Kathmandu data |
-| **Keyless search** | DuckDuckGo returned real results |
+| **Keyless search** | Google News + Hacker News + Wikipedia returned real results |
 | **Server + UI** | `uvicorn` boot; `/` 200; `/health`; `/info` with a 14-candidate chain |
 | **Auth** | Correct `API_KEY` → token; wrong password → 401 |
 | **Gmail read** | Live inbox: 3 newest messages, agents answered "25 unread" via `POST /chat` |
@@ -336,4 +336,4 @@ re-registering the redirect URI when the URL changes.
 | Same request with `X-Forwarded-For` | `owner_mode: false` (tunnel isolation) |
 | `/auth/google/start` -> Google | 200 sign-in page, no `redirect_uri_mismatch`, PKCE present |
 | Cloudflare quick tunnel | URL issued; then `429 Tunnelstore` on an immediate restart (documented) |
-| Test suite | **78 passed**, including Google session isolation, fast-path routing and latency regressions |
+| Test suite | **82 passed**, including Google session isolation, fast-path routing and latency regressions |

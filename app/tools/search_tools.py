@@ -1,14 +1,31 @@
 """SearchTool - web search that works with zero API keys.
 
-Order of preference:
-1. Tavily (best quality)      - if TAVILY_API_KEY is set (free tier)
-2. DuckDuckGo (no key at all) - always available fallback
+Free providers are tried in order until one returns results:
+
+1. Tavily                    - if ``TAVILY_API_KEY`` is set (free tier)
+2. ddgs (multi-backend)      - DuckDuckGo/Bing/Brave/Mojeek rotation
+3. Google News RSS           - keyless and reachable from datacenter IPs
+4. Hacker News (Algolia)     - keyless, good for tech and news discussion
+5. Stack Overflow            - keyless, for programming questions
+6. Wikipedia search API      - encyclopedic facts
+7. DuckDuckGo HTML endpoint  - last resort (often bot-challenged)
+
+DuckDuckGo throttles (or blocks) cloud IPs, which produced
+``DDGSException: Search temporarily unavailable`` on hosted deployments.
+A failing provider is now skipped for a while instead of being retried on
+every request, and the next provider answers instead of the whole tool failing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import logging
+import re
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 
 import httpx
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
@@ -18,6 +35,53 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 TAVILY_URL = "https://api.tavily.com/search"
+NEWS_URL = "https://news.google.com/rss/search"
+DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+WIKI_URL = "https://en.wikipedia.org/w/api.php"
+HN_URL = "https://hn.algolia.com/api/v1/search"
+SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
+
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+)
+_WIKI_UA = (
+    "AutoGenPersonalAssistant/1.1 (personal project; "
+    "https://github.com/Soumo444/autogen-personal-assistant)"
+)
+
+_PROVIDER_TIMEOUT = 10.0
+_FAILURE_COOLDOWN = 600.0  # skip a provider for 10 minutes after it fails
+_CACHE_TTL = 300.0
+
+# query -> (expires_at, formatted answer)
+_CACHE: dict[str, tuple[float, str]] = {}
+# provider -> epoch seconds until which it should be skipped
+_DOWN_UNTIL: dict[str, float] = {}
+
+
+def _is_down(name: str) -> bool:
+    return _DOWN_UNTIL.get(name, 0.0) > time.time()
+
+
+def _mark_down(name: str) -> None:
+    _DOWN_UNTIL[name] = time.time() + _FAILURE_COOLDOWN
+
+
+def _reset_health() -> None:
+    """Used by tests (and after a manual settings change)."""
+    _DOWN_UNTIL.clear()
+    _CACHE.clear()
+
+
+def _http_get(url: str, timeout: float = _PROVIDER_TIMEOUT, headers: dict | None = None) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": _BROWSER_UA, **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read().decode("utf-8", "replace")
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", text or ""))).strip()
 
 
 @retry(
@@ -37,16 +101,224 @@ async def _tavily(payload: dict) -> dict:
         return response.json()
 
 
+# --------------------------------------------------------------------------- #
+#  Keyless providers (blocking, run in a worker thread)
+# --------------------------------------------------------------------------- #
 def _duckduckgo_sync(query: str, max_results: int) -> list[dict]:
-    """Blocking DuckDuckGo lookup (runs in a worker thread)."""
+    """ddgs lookup with backend rotation (runs in a worker thread)."""
     from ddgs import DDGS
 
-    with DDGS() as ddgs:
-        return list(ddgs.text(query, max_results=max_results))
+    last_error: Exception | None = None
+    for backend in ("auto", "html"):
+        try:
+            with DDGS(timeout=6) as ddgs:
+                rows = list(ddgs.text(query, max_results=max_results, backend=backend))
+            if rows:
+                return rows
+        except Exception as exc:  # try the next backend
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+    return []
+
+
+def _google_news_sync(query: str, max_results: int) -> list[dict]:
+    """Google News RSS - keyless, fast and allowed from cloud hosts."""
+    params = urllib.parse.urlencode(
+        {"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+    )
+    root = ET.fromstring(_http_get(f"{NEWS_URL}?{params}"))
+    results: list[dict] = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        if not link:
+            continue
+        published = (item.findtext("pubDate") or "").strip()
+        source = (item.findtext("source") or "").strip()
+        if source and title.endswith(f" - {source}"):
+            title = title[: -(len(source) + 3)]
+        body = " · ".join(part for part in (source, published) if part)
+        results.append({"title": title or "Untitled", "url": link, "body": body})
+        if len(results) >= max_results:
+            break
+    return results
+
+
+def _duckduckgo_html_sync(query: str, max_results: int) -> list[dict]:
+    """Scrape the no-JavaScript DuckDuckGo result page."""
+    body = urllib.parse.urlencode({"q": query, "kl": "us-en"}).encode()
+    request = urllib.request.Request(
+        DDG_HTML_URL,
+        data=body,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=_PROVIDER_TIMEOUT) as response:
+        page = response.read().decode("utf-8", "replace")
+
+    if "result__a" not in page:
+        raise RuntimeError("DuckDuckGo returned no results markup (blocked or empty)")
+
+    titles = re.findall(
+        r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', page, re.S
+    )
+    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', page, re.S)
+    results: list[dict] = []
+    for index, (href, title) in enumerate(titles[:max_results]):
+        url = html_lib.unescape(href)
+        if "uddg=" in url:
+            url = urllib.parse.unquote(
+                urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("uddg", [url])[0]
+            )
+        if url.startswith("//"):
+            url = "https:" + url
+        snippet = _clean(snippets[index]) if index < len(snippets) else ""
+        results.append({"title": _clean(title) or "Untitled", "url": url, "body": snippet})
+    return results
+
+
+def _hackernews_sync(query: str, max_results: int) -> list[dict]:
+    """Hacker News search (Algolia) - keyless and reliable from cloud hosts."""
+    params = urllib.parse.urlencode(
+        {"query": query, "hitsPerPage": max(1, min(max_results, 8)), "tags": "(story,comment)"}
+    )
+    import json as _json
+
+    raw = _http_get(f"{HN_URL}?{params}")
+    results: list[dict] = []
+    for hit in _json.loads(raw).get("hits") or []:
+        title = (hit.get("title") or hit.get("story_title") or "").strip()
+        if not title:
+            continue
+        link = hit.get("url") or hit.get("story_url")
+        if not link:
+            link = f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
+        points = hit.get("points")
+        comments = hit.get("num_comments")
+        meta = " · ".join(
+            part
+            for part in (
+                "Hacker News",
+                f"{points} points" if points else "",
+                f"{comments} comments" if comments else "",
+            )
+            if part
+        )
+        results.append({"title": title, "url": link, "body": meta})
+    return results
+
+
+_TECH_WORDS = (
+    "python", "javascript", "typescript", "java", "golang", "rust", "react", "node",
+    "asyncio", "docker", "kubernetes", "sql", "database", "api", "error", "exception",
+    "traceback", "stack", "git", "linux", "windows", "pip", "npm", "css", "html",
+    "fastapi", "django", "flask", "autogen", "llm", "prompt", "token",
+)
+
+
+def _looks_technical(query: str) -> bool:
+    lowered = query.lower()
+    if any(word in lowered for word in _TECH_WORDS):
+        return True
+    return bool(re.search(r"\b(how (do|to)|why (does|is)|fix|debug)\b", lowered))
+
+
+def _stackoverflow_sync(query: str, max_results: int) -> list[dict]:
+    """Stack Overflow search API - keyless and reliable from cloud hosts."""
+    params = urllib.parse.urlencode(
+        {
+            "order": "desc",
+            "sort": "relevance",
+            "q": query,
+            "site": "stackoverflow",
+            "pagesize": max(1, min(max_results, 8)),
+            "filter": "withbody",
+        }
+    )
+    import json as _json
+
+    raw = _http_get(f"{SO_URL}?{params}", headers={"Accept-Encoding": "identity"})
+    results: list[dict] = []
+    for item in _json.loads(raw).get("items") or []:
+        title = (item.get("title") or "").strip()
+        if not title:
+            continue
+        score = item.get("score")
+        answered = item.get("is_answered")
+        meta = " · ".join(
+            part
+            for part in (
+                "Stack Overflow",
+                f"score {score}" if score is not None else "",
+                "answered" if answered else "unanswered",
+            )
+            if part
+        )
+        results.append(
+            {
+                "title": _clean(title),
+                "url": item.get("link") or "",
+                "body": meta + " — " + _clean(item.get("body") or "")[:300],
+            }
+        )
+    return results
+
+
+def _wikipedia_sync(query: str, max_results: int) -> list[dict]:
+    """Wikipedia search - encyclopedic fallback that cloud hosts can reach."""
+    params = urllib.parse.urlencode(
+        {
+            "action": "query",
+            "list": "search",
+            "srsearch": query,
+            "srlimit": max(1, min(max_results, 8)),
+            "format": "json",
+            "utf8": "1",
+        }
+    )
+    raw = _http_get(f"{WIKI_URL}?{params}", headers={"User-Agent": _WIKI_UA})
+    import json as _json
+
+    hits = (_json.loads(raw).get("query") or {}).get("search") or []
+    results: list[dict] = []
+    for hit in hits:
+        title = (hit.get("title") or "").strip()
+        if not title:
+            continue
+        results.append(
+            {
+                "title": title,
+                "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+                "body": _clean(hit.get("snippet") or ""),
+            }
+        )
+    return results
+
+
+def _format(results: list[dict], source: str) -> str:
+    lines = [f"Source: {source}"]
+    for i, result in enumerate(results, start=1):
+        title = result.get("title") or "Untitled"
+        url = result.get("href") or result.get("url") or ""
+        body = (result.get("body") or result.get("snippet") or "").strip().replace("\n", " ")
+        if title.lower().startswith("no results"):
+            continue
+        lines.append(f"{i}. {title} - {url}")
+        if body:
+            lines.append(f"   {body[:400]}")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _cache_key(query: str, max_results: int) -> str:
+    return f"{max_results}:{query.strip().lower()}"
 
 
 class SearchTools:
-    """Async web search with a free, keyless fallback."""
+    """Async web search with several free, keyless fallbacks."""
 
     async def search_web(self, query: str, max_results: int = 5) -> str:
         """Search the live web and return an answer plus source snippets.
@@ -60,9 +332,23 @@ class SearchTools:
             return "Error: a search query is required."
 
         max_results = max(1, min(int(max_results), 8))
+
+        key = _cache_key(query, max_results)
+        cached = _CACHE.get(key)
+        if cached and cached[0] > time.time():
+            return cached[1]
+
         if settings.tavily_api_key:
-            return await self._search_tavily(query, max_results)
-        return await self._search_duckduckgo(query, max_results)
+            answer = await self._search_tavily(query, max_results)
+        else:
+            answer = await self._search_free(query, max_results)
+
+        if answer:
+            _CACHE[key] = (time.time() + _CACHE_TTL, answer)
+            if len(_CACHE) > 64:
+                for stale in [k for k, v in _CACHE.items() if v[0] <= time.time()]:
+                    _CACHE.pop(stale, None)
+        return answer or self._unavailable(query)
 
     async def _search_tavily(self, query: str, max_results: int) -> str:
         try:
@@ -76,8 +362,8 @@ class SearchTools:
                 }
             )
         except Exception as exc:  # fall back rather than fail the agent run
-            logger.warning("Tavily failed (%s), falling back to DuckDuckGo", exc)
-            return await self._search_duckduckgo(query, max_results)
+            logger.warning("Tavily failed (%s); using the keyless fallbacks", exc)
+            return await self._search_free(query, max_results)
 
         lines: list[str] = []
         answer = data.get("answer")
@@ -88,32 +374,60 @@ class SearchTools:
             snippet = (result.get("content") or "").strip().replace("\n", " ")
             if snippet:
                 lines.append(f"   {snippet[:500]}")
-        return "\n".join(lines) if lines else f"No results found for {query!r}."
+        return "\n".join(lines) if lines else ""
 
-    async def _search_duckduckgo(self, query: str, max_results: int) -> str:
-        try:
-            results = await asyncio.to_thread(_duckduckgo_sync, query, max_results)
-        except ImportError:
-            return (
-                "Search is unavailable: install the free fallback with "
-                "`uv pip install ddgs`, or set TAVILY_API_KEY."
+    async def _search_free(self, query: str, max_results: int) -> str:
+        """Try the keyless providers in order; return the first useful answer."""
+        providers = [("DuckDuckGo", "ddg", _duckduckgo_sync, 6.0)]
+        if _looks_technical(query):
+            providers.extend(
+                [
+                    ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT),
+                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
+                    ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
+                    ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
+                ]
             )
-        except Exception as exc:
-            logger.warning("DuckDuckGo search failed: %s", exc)
-            return f"Search temporarily unavailable ({type(exc).__name__}). Try again shortly."
+        else:
+            providers.extend(
+                [
+                    ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
+                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
+                    ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
+                ]
+            )
+        providers.append(("DuckDuckGo (HTML)", "ddg-html", _duckduckgo_html_sync, _PROVIDER_TIMEOUT))
 
-        if not results:
-            return f"No results found for {query!r}."
+        for label, key, func, budget in providers:
+            if _is_down(key):
+                continue
+            try:
+                rows = await asyncio.wait_for(
+                    asyncio.to_thread(func, query, max_results), timeout=budget
+                )
+            except asyncio.TimeoutError:
+                logger.warning("%s search timed out", label)
+                _mark_down(key)
+                continue
+            except ImportError:
+                logger.warning("ddgs is not installed; skipping DuckDuckGo")
+                _mark_down(key)
+                continue
+            except Exception as exc:
+                logger.warning("%s search failed: %s: %s", label, type(exc).__name__, exc)
+                _mark_down(key)
+                continue
+            answer = _format(rows or [], label)
+            if answer:
+                return answer
+        return ""
 
-        lines = ["Source: DuckDuckGo"]
-        for i, result in enumerate(results, start=1):
-            title = result.get("title", "Untitled")
-            url = result.get("href") or result.get("url") or ""
-            body = (result.get("body") or result.get("snippet") or "").strip().replace("\n", " ")
-            lines.append(f"{i}. {title} - {url}")
-            if body:
-                lines.append(f"   {body[:400]}")
-        return "\n".join(lines)
+    def _unavailable(self, query: str) -> str:
+        return (
+            "Web search is temporarily unavailable from this server. "
+            "Tell the user you could not reach live sources and that they can retry in a "
+            "minute; do not mention exception names or stack traces."
+        )
 
 
 search_tools = SearchTools()
