@@ -255,6 +255,11 @@ Click **Connect Google** once, pick their account, approve. That is the whole
 setup — no Google Cloud project, no keys, no config. Their token stays in their
 browser session and can be removed with the same button.
 
+The sign-in also survives redeploys: the callback keeps an encrypted copy in the
+visitor's own browser cookie (bound to that browser and protected with
+`JWT_SECRET`), so a deploy that wipes the free disk does not ask everyone to
+connect again. **Disconnect** removes both the server copy and the cookie.
+
 Notes:
 
 | Thing | Detail |
@@ -499,7 +504,7 @@ Free-plan behaviour worth knowing:
 | Symptom | Why | What to do |
 |---|---|---|
 | First request after ~15 min idle takes 30–60 s | Free instances spin down | Keep a 10-minute ping on `/health`, or use a paid instance |
-| Google sign-in is forgotten after a redeploy | Free disk is ephemeral and visitor tokens live in `.secrets/users/` | Reconnect, or attach a paid disk and set `GOOGLE_USERS_DIR=/var/data/users` |
+| Google sign-in is forgotten | Only if `JWT_SECRET` changed, the visitor cleared cookies, or they clicked **Disconnect** | Keep `JWT_SECRET` stable in Render → Environment; otherwise reconnect once |
 | "Google OAuth client is missing" on the pill | `GOOGLE_CLIENT_SECRET_JSON` not set | Add the variable in Render → Environment, then redeploy |
 | 502 / port error | The app did not bind `$PORT` | Use the exact `startCommand` from `render.yaml` |
 
