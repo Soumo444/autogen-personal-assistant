@@ -12,6 +12,38 @@ from app.tools.calendar_tools import _parse
 from app.tools.weather_tools import describe_code
 from app.services import slack_service
 from app.config import settings
+from app.agents.personal_agents import PersonalAssistantOrchestrator, clean_model_text
+
+
+def test_unparsed_tool_call_text_is_never_shown():
+    from autogen_agentchat.base import TaskResult
+    from autogen_agentchat.messages import TextMessage
+
+    result = TaskResult(
+        messages=[
+            TextMessage(content="reasoning </think <tool_call>search_web</tool_call>", source="assistant")
+        ],
+        stop_reason="done",
+    )
+    answer = PersonalAssistantOrchestrator._final_text(result)
+    assert "tool_call" not in answer
+    assert "did not come back cleanly" in answer
+
+
+def test_clean_model_text_strips_reasoning_marker():
+    assert clean_model_text("</think Fresh answer") == "Fresh answer"
+    assert clean_model_text("<|channel|>plain") == "plain"
+
+
+def test_final_text_keeps_a_clean_answer():
+    from autogen_agentchat.base import TaskResult
+    from autogen_agentchat.messages import TextMessage
+
+    result = TaskResult(
+        messages=[TextMessage(content="Spain won. TERMINATE", source="assistant")],
+        stop_reason="done",
+    )
+    assert PersonalAssistantOrchestrator._final_text(result) == "Spain won."
 
 
 def test_google_env_json_counts_as_configured(tmp_path, monkeypatch):

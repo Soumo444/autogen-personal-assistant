@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 import openai
@@ -46,6 +47,14 @@ class _FakeCandidate:
 
     def remaining_tokens(self, messages, *, tools=()):  # noqa: ANN001
         return 100
+
+
+class _TaggedCandidate(_FakeCandidate):
+    """A model that prints its tool call as plain text instead of calling it."""
+
+    async def create(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        self.calls += 1
+        return SimpleNamespace(content="thinking </think <tool_call>search_web</tool_call>")
 
 
 # --------------------------------------------------------------------------- #
@@ -212,6 +221,17 @@ def test_failover_reports_when_everything_is_limited():
     assert "RateLimitError" not in message
     assert "429" not in message
     assert "org_" not in message
+
+
+def test_failover_skips_a_model_that_prints_its_tool_call():
+    bad = _TaggedCandidate()
+    good = _FakeCandidate()
+    client = llm.FailoverChatCompletionClient([("bad", bad), ("good", good)], rounds=1)
+
+    assert asyncio.run(client.create([])) == "answer"
+    assert bad.calls == 1
+    assert good.calls == 1
+    assert client.last_used == "good"
 
 
 def test_failover_non_retryable_error_is_raised_immediately():

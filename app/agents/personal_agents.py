@@ -51,6 +51,15 @@ def _now_line() -> str:
     )
 
 
+_UNPARSED_CALL = re.compile(r"<tool_call>|<\|tool_call\|>|<function=")
+_HARMONY_NOISE = re.compile(r"<\|[a-z_]+\|>|</think\s*>?")
+
+
+def clean_model_text(text: str) -> str:
+    """Remove harmony/reasoning scaffolding that free models sometimes emit."""
+    return _HARMONY_NOISE.sub("", text or "").strip()
+
+
 class PersonalAssistantOrchestrator:
     """Builds the four specialist agents and runs them under Magentic-One."""
 
@@ -235,10 +244,21 @@ class PersonalAssistantOrchestrator:
     def _final_text(result: TaskResult | None) -> str:
         if result is None:
             return "The agents finished without producing a result."
+        skipped_noise = False
         for message in reversed(result.messages):
             if isinstance(message, TextMessage) and message.source != "user" and message.content.strip():
-                text = message.content.strip()
-                return text.removesuffix("TERMINATE").strip()
+                if _UNPARSED_CALL.search(message.content):
+                    # A model leaked its raw tool-call syntax; never show it.
+                    skipped_noise = True
+                    continue
+                text = clean_model_text(message.content)
+                if text:
+                    return text.removesuffix("TERMINATE").strip()
+        if skipped_noise:
+            return (
+                "That answer did not come back cleanly. Please ask again - a different "
+                "model should handle it."
+            )
         return "No textual answer was produced."
 
     async def run(self, task: str, session_id: str = "default", user: str | None = None) -> str:

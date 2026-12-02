@@ -356,6 +356,12 @@ class FailoverChatCompletionClient(ChatCompletionClient):
             for label, client in self._ordered():
                 try:
                     result = await client.create(*args, **kwargs)
+                    if _has_unparsed_tool_call(result):
+                        logger.warning(
+                            "LLM candidate %s printed a tool call as text; trying next", label
+                        )
+                        errors.append((label, RuntimeError("unparsed tool call")))
+                        continue
                     self._note_success(label)
                     return result
                 except Exception as exc:  # noqa: BLE001 - classified below
@@ -410,6 +416,21 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                 yield chunk
             return
         raise RuntimeError(_all_failed_message(errors))
+
+
+_TAGGED_TOOL_CALLS = ("<tool_call>", "<|tool_call|>", "<function=")
+
+
+def _has_unparsed_tool_call(result: Any) -> bool:
+    """Some free models print the call as text instead of a real tool call."""
+    content = getattr(result, "content", None)
+    if isinstance(content, str):
+        return any(tag in content for tag in _TAGGED_TOOL_CALLS)
+    for part in content or []:
+        text = getattr(part, "text", None)
+        if isinstance(text, str) and any(tag in text for tag in _TAGGED_TOOL_CALLS):
+            return True
+    return False
 
 
 def _all_failed_message(errors: list[tuple[str, BaseException]]) -> str:
