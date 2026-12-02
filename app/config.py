@@ -122,6 +122,13 @@ class Settings(BaseSettings):
         return missing
 
     def missing_for_google(self) -> list[str]:
+        """Hosted deploys pass the client JSON in the environment, not on disk."""
+        import os
+
+        if os.environ.get("GOOGLE_CLIENT_SECRET_JSON", "").strip():
+            return []
+        if self.path(self.google_web_client_secret_file).exists():
+            return []
         return [] if self.path(self.google_client_secret_file).exists() else [
             str(self.path(self.google_client_secret_file))
         ]

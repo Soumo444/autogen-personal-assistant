@@ -1,7 +1,7 @@
 # Project Report — AutoGen Personal Assistant (free edition)
 
 **Location:** `D:\multi  agnents`
-**Status:** Complete and working - **82/82 tests pass**, web UI + API boot, a real
+**Status:** Complete and working - **84/84 tests pass**, web UI + API boot, a real
 end-to-end multi-agent run succeeded, and real `POST /chat` requests through the
 running server answered with live weather data and **live Gmail**.
 **Gmail + Google Calendar are connected and verified** (read, send, list, book).
@@ -336,4 +336,4 @@ re-registering the redirect URI when the URL changes.
 | Same request with `X-Forwarded-For` | `owner_mode: false` (tunnel isolation) |
 | `/auth/google/start` -> Google | 200 sign-in page, no `redirect_uri_mismatch`, PKCE present |
 | Cloudflare quick tunnel | URL issued; then `429 Tunnelstore` on an immediate restart (documented) |
-| Test suite | **82 passed**, including Google session isolation, fast-path routing and latency regressions |
+| Test suite | **84 passed**, including Google session isolation, fast-path routing and latency regressions |

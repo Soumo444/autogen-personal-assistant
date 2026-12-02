@@ -11,6 +11,22 @@ from zoneinfo import ZoneInfo
 from app.tools.calendar_tools import _parse
 from app.tools.weather_tools import describe_code
 from app.services import slack_service
+from app.config import settings
+
+
+def test_google_env_json_counts_as_configured(tmp_path, monkeypatch):
+    """Render has no .secrets/ checkout, only GOOGLE_CLIENT_SECRET_JSON."""
+    monkeypatch.setattr(settings, "google_client_secret_file", str(tmp_path / "missing.json"))
+    monkeypatch.setattr(settings, "google_web_client_secret_file", str(tmp_path / "missing-web.json"))
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET_JSON", '{"web": {"client_id": "x"}}')
+    assert settings.missing_for_google() == []
+
+
+def test_google_missing_without_file_or_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "google_client_secret_file", str(tmp_path / "missing.json"))
+    monkeypatch.setattr(settings, "google_web_client_secret_file", str(tmp_path / "missing-web.json"))
+    monkeypatch.delenv("GOOGLE_CLIENT_SECRET_JSON", raising=False)
+    assert settings.missing_for_google()
 
 
 def test_weather_codes():
