@@ -239,10 +239,49 @@ def _short(exc: BaseException, limit: int = 220) -> str:
 # A daily cap will not clear in seconds, so park that candidate for a while
 # instead of retrying it on every single model call.
 _DAILY_HINTS = ("per-day", "per day", "daily", "per_day", "free-models-per-day")
+# Retrying these wastes a full request every turn and cannot succeed from this
+# host, so park the candidate for hours instead of seconds.
+_PERMANENT_HINTS = (
+    "user location is not supported",
+    "tool_use_failed",
+    "tool choice is none",
+    "model_decommissioned",
+    "does not support tools",
+)
+
+
+def _is_rate_limit(exc: BaseException) -> bool:
+    blob = f"{exc} {getattr(exc, 'body', '')}".lower()
+    return (
+        isinstance(exc, openai.RateLimitError)
+        or "429" in blob
+        or "rate limit" in blob
+        or "quota" in blob
+    )
+
+
+def _retry_after(exc: BaseException) -> float:
+    """Seconds the provider asked us to wait, when it said so."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return 0.0
+    try:
+        value = headers.get("retry-after") or headers.get("x-ratelimit-reset-requests")
+    except Exception:  # pragma: no cover - defensive
+        return 0.0
+    if not value:
+        return 0.0
+    try:
+        return max(0.0, float(str(value).rstrip("s")))
+    except ValueError:
+        return 0.0
 
 
 def _cooldown_seconds(exc: BaseException) -> float:
     blob = f"{exc} {getattr(exc, 'body', '')}".lower()
+    if any(hint in blob for hint in _PERMANENT_HINTS):
+        return 21600.0
     if any(hint in blob for hint in _DAILY_HINTS):
         # A per-day cap resets on Google/OpenRouter's schedule, not in an hour.
         return 21600.0
@@ -251,6 +290,10 @@ def _cooldown_seconds(exc: BaseException) -> float:
     if isinstance(exc, openai.RateLimitError) or "429" in blob or "rate limit" in blob:
         return 45.0
     return 0.0
+
+
+class AllProvidersUnavailable(RuntimeError):
+    """Every free provider failed. Its message is safe to show the user."""
 
 
 class FailoverChatCompletionClient(ChatCompletionClient):
@@ -353,6 +396,7 @@ class FailoverChatCompletionClient(ChatCompletionClient):
     async def create(self, *args: Any, **kwargs: Any) -> CreateResult:  # type: ignore[override]
         errors: list[tuple[str, BaseException]] = []
         for round_no in range(self._rounds):
+            round_errors: list[BaseException] = []
             for label, client in self._ordered():
                 try:
                     result = await client.create(*args, **kwargs)
@@ -361,6 +405,7 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                             "LLM candidate %s printed a tool call as text; trying next", label
                         )
                         errors.append((label, RuntimeError("unparsed tool call")))
+                        round_errors.append(RuntimeError("unparsed tool call"))
                         continue
                     self._note_success(label)
                     return result
@@ -368,6 +413,7 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                     if not _is_failover_error(exc):
                         raise
                     errors.append((label, exc))
+                    round_errors.append(exc)
                     cooldown = _cooldown_seconds(exc)
                     if cooldown:
                         self._cooldown[label] = time.monotonic() + cooldown
@@ -379,14 +425,26 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                         _short(exc),
                     )
             if round_no + 1 < self._rounds:
-                wait = self._backoff * (round_no + 1)
+                wait = self._pause_before_retry(round_no, round_errors)
                 logger.warning(
                     "All %d LLM candidates failed; retrying the chain in %.0fs",
                     len(self._candidates),
                     wait,
                 )
                 await asyncio.sleep(wait)
-        raise RuntimeError(_all_failed_message(errors))
+        raise AllProvidersUnavailable(_all_failed_message(errors))
+
+    def _pause_before_retry(self, round_no: int, round_errors: list[BaseException]) -> float:
+        """Free tiers cap tokens/requests per minute; a 1s retry cannot recover.
+
+        When every failure was a 429/quota error, wait long enough for the
+        minute window to slide, using the providers' own Retry-After when given.
+        """
+        wait = self._backoff * (round_no + 1)
+        if round_errors and all(_is_rate_limit(exc) for exc in round_errors):
+            suggested = max((_retry_after(exc) for exc in round_errors), default=0.0)
+            wait = max(wait, suggested, 20.0 + 5.0 * round_no)
+        return min(wait, 45.0)
 
     async def create_stream(self, *args: Any, **kwargs: Any) -> AsyncGenerator:  # type: ignore[override]
         errors: list[tuple[str, BaseException]] = []
@@ -415,7 +473,7 @@ class FailoverChatCompletionClient(ChatCompletionClient):
             async for chunk in stream:
                 yield chunk
             return
-        raise RuntimeError(_all_failed_message(errors))
+        raise AllProvidersUnavailable(_all_failed_message(errors))
 
 
 _TAGGED_TOOL_CALLS = ("<tool_call>", "<|tool_call|>", "<function=")
@@ -507,6 +565,9 @@ PROVIDERS: dict[str, ProviderSpec] = {
             "openai/gpt-oss-120b",
             "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b",
+            # Separate free per-model token bucket; keeps the chain alive when
+            # the gpt-oss buckets are exhausted.
+            "llama-3.3-70b-versatile",
         ),
         vision=False,
         free=True,
@@ -628,7 +689,7 @@ PROVIDER_PACE: dict[str, float] = {
 
 # Order in which extra free providers are appended to the failover chain.
 # Groq first: it is the fastest and was verified with live tool calls.
-FREE_FAILOVER_ORDER = ("groq", "gemini", "ollama")
+FREE_FAILOVER_ORDER = ("groq", "gemini", "openrouter", "ollama")
 
 
 def _candidate_specs() -> list[tuple[ProviderSpec, str]]:

@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     llm_rate_limit_retries: int = 6
     # Automatic failover across free models/providers when one is rate-limited.
     llm_failover: bool = True
-    llm_failover_rounds: int = 2
+    llm_failover_rounds: int = 3
     llm_failover_backoff: float = 8.0
     # Opt in to Ollama in the failover chain (requires a local server).
     llm_include_ollama: bool = False

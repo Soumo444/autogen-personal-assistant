@@ -60,6 +60,24 @@ def clean_model_text(text: str) -> str:
     return _HARMONY_NOISE.sub("", text or "").strip()
 
 
+_DOMAIN_WORDS: dict[str, tuple[str, ...]] = {
+    "email": ("email", "gmail", "inbox", "mailbox", "unread", "sender", "attachment"),
+    "calendar": ("calendar", "meeting", "appointment", "schedule", "free slot", "my events"),
+    "weather": ("weather", "forecast", "temperature", "rain", "humidity", "wind speed"),
+    "search": ("github", "search the web", "news", "latest", "price", "who won", "wikipedia"),
+}
+
+
+def _direct_profile(task: str) -> str:
+    """Attach only the tools a request needs, to stay inside free token caps.
+
+    Ambiguous requests (e.g. "email me the weather") keep the full toolset.
+    """
+    lowered = task.lower()
+    hits = [name for name, words in _DOMAIN_WORDS.items() if any(w in lowered for w in words)]
+    return hits[0] if len(hits) == 1 else "all"
+
+
 class PersonalAssistantOrchestrator:
     """Builds the four specialist agents and runs them under Magentic-One."""
 
@@ -147,14 +165,25 @@ class PersonalAssistantOrchestrator:
 
         return [gmail_agent, calendar_agent, weather_agent, search_agent]
 
-    def build_direct(self) -> AssistantAgent:
-        """One agent with every tool: 1-2 model calls instead of a planner loop."""
+    def build_direct(self, profile: str = "all") -> AssistantAgent:
+        """One agent with the tools this kind of request needs.
+
+        Fewer attached tools means a smaller prompt, which matters on free tiers
+        that cap tokens per minute.
+        """
         gmail_tools, cal_tools, w_tools, s_tools = self._tool_sets()
+        pools = {
+            "email": gmail_tools,
+            "calendar": cal_tools,
+            "weather": w_tools,
+            "search": s_tools,
+        }
+        tools = pools.get(profile) or gmail_tools + cal_tools + w_tools + s_tools
         return self._agent(
             "PersonalAssistant",
-            "Handles a single request directly with the full toolset.",
+            f"Handles a single request directly ({profile} tools).",
             prompts.DIRECT_PROMPT,
-            gmail_tools + cal_tools + w_tools + s_tools,
+            tools,
         )
 
     async def start(self) -> None:
@@ -209,7 +238,11 @@ class PersonalAssistantOrchestrator:
         history = self._history.get(session_id, [])
         if not history:
             return task
-        recent = "\n".join(f"User: {u}\nAssistant: {a}" for u, a in history[-3:])
+        # Keep this short: free tiers cap tokens per minute, and a long recap
+        # can cost more than the actual question.
+        recent = "\n".join(
+            f"User: {u[:300]}\nAssistant: {a[:500]}" for u, a in history[-2:]
+        )
         return f"Recent conversation in this thread:\n{recent}\n\nNew request: {task}"
 
     def _task_with_context(self, task: str, session_id: str) -> str:
@@ -219,8 +252,8 @@ class PersonalAssistantOrchestrator:
 
     def _remember(self, session_id: str, task: str, answer: str) -> None:
         history = self._history.setdefault(session_id, [])
-        history.append((task, answer[:1500]))
-        del history[:-3]
+        history.append((task[:300], answer[:500]))
+        del history[:-2]
 
     async def _consume(self, task: str, session_id: str) -> TaskResult | None:
         assert self._team is not None
@@ -288,7 +321,7 @@ class PersonalAssistantOrchestrator:
             try:
                 if fast:
                     # A fresh single agent per request: no cross-request state.
-                    agent = self.build_direct()
+                    agent = self.build_direct(_direct_profile(task))
                     result = await asyncio.wait_for(
                         agent.run(task=full_task),
                         timeout=settings.run_timeout_seconds,
@@ -308,13 +341,19 @@ class PersonalAssistantOrchestrator:
                 )
                 agent_logger.run_finished(session_id, answer, ok=False)
                 logger.warning("Run timed out | session=%s", session_id)
-            except Exception:  # keeps the API/Slack alive on agent failure
-                logger.exception("Agent run failed | session=%s", session_id)
-                answer = (
-                    "Something went wrong while working on that request, so it was stopped. "
-                    "Please try again, or rephrase it more specifically. "
-                    "(Details are in the server log.)"
-                )
+            except Exception as exc:  # keeps the API/Slack alive on agent failure
+                from app.services.llm import AllProvidersUnavailable
+
+                if isinstance(exc, AllProvidersUnavailable):
+                    # This message is written for users (no keys, ids or codes).
+                    answer = str(exc)
+                else:
+                    logger.exception("Agent run failed | session=%s", session_id)
+                    answer = (
+                        "Something went wrong while working on that request, so it was stopped. "
+                        "Please try again, or rephrase it more specifically. "
+                        "(Details are in the server log.)"
+                    )
                 agent_logger.run_finished(session_id, answer, ok=False)
             finally:
                 try:

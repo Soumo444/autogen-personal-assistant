@@ -250,6 +250,38 @@ def test_failover_non_retryable_error_is_raised_immediately():
     assert second.calls == 0
 
 
+def _rate_limit_error() -> openai.RateLimitError:
+    return openai.RateLimitError(
+        "429 rate limit",
+        response=httpx.Response(429, request=httpx.Request("POST", "https://example.test")),
+        body=None,
+    )
+
+
+def test_rate_limited_round_waits_for_the_minute_window():
+    client = llm.FailoverChatCompletionClient([("a", _FakeCandidate())], rounds=1, backoff=1)
+    assert client._pause_before_retry(0, [_rate_limit_error()]) >= 20.0
+    assert client._pause_before_retry(0, [ValueError("a plain failure")]) <= 8.0
+
+
+def test_geo_blocked_and_broken_tool_models_are_parked_for_hours():
+    geo = openai.BadRequestError(
+        "bad",
+        response=httpx.Response(400, request=httpx.Request("POST", "https://example.test")),
+        body={"message": "User location is not supported for the API use."},
+    )
+    assert llm._cooldown_seconds(geo) == 21600.0
+    broken = ValueError("Tool choice is none, but model called a tool (tool_use_failed)")
+    assert llm._cooldown_seconds(broken) == 21600.0
+
+
+def test_all_providers_error_is_user_facing():
+    assert issubclass(llm.AllProvidersUnavailable, RuntimeError)
+    message = llm._all_failed_message([("groq:x", _rate_limit_error())])
+    assert "try again" in message.lower()
+    assert "429" not in message
+
+
 def test_summary_shape(monkeypatch):
     monkeypatch.setattr(config.settings, "llm_provider", "openrouter")
     monkeypatch.setattr(config.settings, "openrouter_api_key", "sk-or-fake")

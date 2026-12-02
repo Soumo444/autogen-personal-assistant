@@ -9,8 +9,20 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.personal_agents import PersonalAssistantOrchestrator
+from app.agents.personal_agents import PersonalAssistantOrchestrator, _direct_profile
 from app.config import settings
+
+
+def test_direct_profile_picks_one_domain():
+    assert _direct_profile("check my inbox for mails from Rahul") == "email"
+    assert _direct_profile("what is on my calendar tomorrow") == "calendar"
+    assert _direct_profile("weather in Kathmandu today") == "weather"
+    assert _direct_profile("details of github.com/Soumo444") == "search"
+
+
+def test_direct_profile_keeps_everything_when_ambiguous():
+    assert _direct_profile("email me the weather forecast") == "all"
+    assert _direct_profile("hello there") == "all"
 
 
 @pytest.fixture()

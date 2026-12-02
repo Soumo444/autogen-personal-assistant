@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html as html_lib
 import logging
+import re
 from email.message import EmailMessage
 from typing import Any
 
@@ -15,6 +17,25 @@ from app.services.google_auth import GoogleNotConnected, get_service, run_google
 logger = logging.getLogger(__name__)
 
 _METADATA_HEADERS = ["From", "To", "Subject", "Date"]
+_BLOCK_TAGS = re.compile(r"(?i)<\s*(br|/p|/div|/tr|/li|/h[1-6]|/table)\s*/?>")
+
+
+def _decode(data: str) -> str:
+    try:
+        return base64.urlsafe_b64decode(data).decode("utf-8", "replace")
+    except Exception:  # pragma: no cover - malformed payloads
+        return ""
+
+
+def _html_to_text(markup: str) -> str:
+    """Readable plain text from an HTML-only email (no extra dependency)."""
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", markup or "")
+    text = _BLOCK_TAGS.sub("\n", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html_lib.unescape(text)
+    text = re.sub(r"[ \t\xa0]+", " ", text)
+    text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
+    return text.strip()
 
 
 async def _gmail_service():
@@ -32,21 +53,32 @@ def _headers(payload: dict[str, Any]) -> dict[str, str]:
     return {h.get("name", ""): h.get("value", "") for h in payload.get("headers", [])}
 
 
-def _extract_body(payload: dict[str, Any]) -> str:
-    """Depth-first search for the first text/plain part."""
-    if payload.get("mimeType") == "text/plain":
+def _find_part(payload: dict[str, Any], mime: str) -> str:
+    if payload.get("mimeType") == mime:
         data = payload.get("body", {}).get("data")
         if data:
-            return base64.urlsafe_b64decode(data).decode("utf-8", "replace")
-
+            return _decode(data)
     for part in payload.get("parts") or []:
-        text = _extract_body(part)
+        text = _find_part(part, mime)
         if text:
             return text
+    return ""
+
+
+def _extract_body(payload: dict[str, Any]) -> str:
+    """First text/plain part; otherwise convert the HTML alternative to text."""
+    plain = _find_part(payload, "text/plain")
+    if plain.strip():
+        return plain
+
+    rich = _find_part(payload, "text/html")
+    if rich.strip():
+        return _html_to_text(rich)
 
     data = payload.get("body", {}).get("data")
     if data:
-        return base64.urlsafe_b64decode(data).decode("utf-8", "replace")
+        text = _decode(data)
+        return _html_to_text(text) if payload.get("mimeType") == "text/html" else text
     return ""
 
 
@@ -82,7 +114,9 @@ class GmailTools:
 
         messages = data.get("messages") or []
         if not messages:
-            return f"No emails found for query {query!r}."
+            if (query or "").strip():
+                return f"No emails found for {query!r}."
+            return "This mailbox has no emails to show."
 
         ids = [item["id"] for item in messages]
 
@@ -150,10 +184,13 @@ class GmailTools:
                 continue
 
             headers = _headers(meta.get("payload", {}))
-            snippet = (meta.get("snippet") or "").replace("\n", " ")[:120]
+            snippet = html_lib.unescape(meta.get("snippet") or "")
+            snippet = re.sub(r"\s+", " ", snippet)[:120]
+            subject = html_lib.unescape(headers.get("Subject") or "(none)")
+            sender = html_lib.unescape(headers.get("From") or "?")
             rows.append(
                 f"- id={message_id} | {headers.get('Date', '?')} | "
-                f"From: {headers.get('From', '?')} | Subject: {headers.get('Subject', '(none)')}\n"
+                f"From: {sender} | Subject: {subject}\n"
                 f"  {snippet}"
             )
 
@@ -178,18 +215,24 @@ class GmailTools:
         try:
             message = await run_google(_get)
         except HttpError as exc:
+            if exc.resp.status in (400, 404):
+                return (
+                    f"Email {message_id} could not be found - it may have been "
+                    "deleted, or the id is wrong."
+                )
             return f"Could not read email {message_id}: HTTP {exc.resp.status} {exc.reason}"
 
         payload = message.get("payload", {})
         headers = _headers(payload)
-        body = _extract_body(payload).strip() or "(no plain-text body)"
+        body = _extract_body(payload).strip() or "(no readable body)"
+        truncated = " (shortened)" if len(body) > 4000 else ""
 
         return (
-            f"From: {headers.get('From', '?')}\n"
-            f"To: {headers.get('To', '?')}\n"
-            f"Subject: {headers.get('Subject', '(none)')}\n"
+            f"From: {html_lib.unescape(headers.get('From', '?'))}\n"
+            f"To: {html_lib.unescape(headers.get('To', '?'))}\n"
+            f"Subject: {html_lib.unescape(headers.get('Subject', '(none)'))}\n"
             f"Date: {headers.get('Date', '?')}\n"
-            f"---\n{body[:4000]}"
+            f"---{truncated}\n{body[:4000]}"
         )
 
     async def send_email(self, to: str, subject: str, body: str) -> str:
@@ -202,6 +245,8 @@ class GmailTools:
         """
         if not to or not subject:
             return "Error: both 'to' and 'subject' are required."
+        if "@" not in to:
+            return "Error: 'to' must be an email address."
 
         message = EmailMessage()
         message["To"] = to
