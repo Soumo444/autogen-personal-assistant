@@ -413,18 +413,26 @@ class FailoverChatCompletionClient(ChatCompletionClient):
 
 
 def _all_failed_message(errors: list[tuple[str, BaseException]]) -> str:
+    """User-facing text when every free provider failed.
+
+    Provider names, org ids and quota numbers belong in the logs, not in the
+    chat - visitors should only see plain words and a way forward.
+    """
     tried = ", ".join(dict.fromkeys(label for label, _ in errors)) or "none"
     last = errors[-1][1] if errors else None
-    hint = (
-        "Every free LLM candidate is unavailable right now (tried: "
-        f"{tried}). If this is a rate limit, add one more free key for "
-        "automatic failover - Gemini (https://aistudio.google.com/apikey) or "
-        "Groq (https://console.groq.com/keys) - or switch the primary with "
-        "LLM_PROVIDER=groq / gemini in .env, or wait for the daily reset."
+    if last is not None:
+        logger.warning(
+            "All LLM candidates failed | tried=%s | last=%s: %s",
+            tried,
+            type(last).__name__,
+            _short(last),
+        )
+    return (
+        "All free model providers are busy or have hit their rate limit right now, "
+        "so I could not finish that answer. Please try again in a few minutes. "
+        "If this keeps happening, add another free Gemini or Groq API key so failover "
+        "has somewhere to go."
     )
-    if last is None:
-        return hint
-    return f"{hint} Last error: {type(last).__name__}: {_short(last)}"
 
 
 # --------------------------------------------------------------------------- #

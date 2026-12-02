@@ -224,6 +224,30 @@ def test_lookup_github_explains_missing_repo(monkeypatch):
     assert "private" in out
 
 
+def test_query_routing_kinds():
+    assert module._query_kind("why is the sky blue?") == "define"
+    assert module._query_kind("what is quantum entanglement") == "define"
+    assert module._query_kind("python asyncio error") == "tech"
+    assert module._query_kind("latest news about Google Gemini") == "news"
+    assert module._query_kind("AI market bubble") == "general"
+
+
+def test_definition_question_skips_stack_overflow(monkeypatch):
+    def _never(*_args, **_kwargs):
+        raise AssertionError("Stack Overflow must not serve a 'why is' question")
+
+    monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_stackoverflow_sync", _never)
+    monkeypatch.setattr(
+        module,
+        "_wikipedia_sync",
+        lambda q, n: [{"title": "Rayleigh scattering", "url": "https://en.wikipedia.org/wiki/Rayleigh_scattering", "body": "Why the sky is blue."}],
+    )
+    out = asyncio.run(search_tools.search_web("why is the sky blue?", 3))
+    assert "Wikipedia" in out
+    assert "Rayleigh scattering" in out
+
+
 def test_results_are_cached(monkeypatch):
     calls = {"n": 0}
 

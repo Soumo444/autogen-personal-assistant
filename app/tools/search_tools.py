@@ -221,12 +221,40 @@ _TECH_WORDS = (
     "fastapi", "django", "flask", "autogen", "llm", "prompt", "token",
 )
 
+_CODE_PHRASES = (
+    "not working", "doesn't work", "does not work", "how do i", "how to fix",
+    "install ", "compile", "syntax", "stack trace", "unit test", "code ",
+)
+
+_DEFINITIONAL = (
+    "what is", "what are", "what was", "why is", "why are", "why do", "how does",
+    "who is", "who was", "explain ", "meaning of", "definition of", "tell me about",
+    "difference between",
+)
+
+_NEWSY = (
+    "news", "latest", "today", "tonight", "current", "price", "stock", "score",
+    "who won", "release date", "announced", "launch", "update", "2025", "2026", "2027",
+)
+
 
 def _looks_technical(query: str) -> bool:
     lowered = query.lower()
     if any(word in lowered for word in _TECH_WORDS):
         return True
-    return bool(re.search(r"\b(how (do|to)|why (does|is)|fix|debug)\b", lowered))
+    return any(phrase in lowered for phrase in _CODE_PHRASES)
+
+
+def _query_kind(query: str) -> str:
+    """Route a question to the provider chain most likely to answer it well."""
+    lowered = query.lower()
+    if _looks_technical(query):
+        return "tech"
+    if any(phrase in lowered for phrase in _NEWSY):
+        return "news"
+    if any(phrase in lowered for phrase in _DEFINITIONAL):
+        return "define"
+    return "general"
 
 
 def _stackoverflow_sync(query: str, max_results: int) -> list[dict]:
@@ -533,22 +561,34 @@ class SearchTools:
         providers = []
         if _github_target(query):
             providers.append(("GitHub", "github", _github_sync, _PROVIDER_TIMEOUT))
-        providers.append(("DuckDuckGo", "ddg", _duckduckgo_sync, 6.0))
-        if _looks_technical(query):
+
+        kind = _query_kind(query)
+        providers.append(("DuckDuckGo", "ddg", _duckduckgo_sync, 4.0))
+        if kind == "tech":
+            # Code questions: Q&A first, facts second, discussion last.
             providers.extend(
                 [
                     ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT),
-                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
                     ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
                     ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
+                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
+                ]
+            )
+        elif kind == "define":
+            # "Why is the sky blue": encyclopedic answer before headlines.
+            providers.extend(
+                [
+                    ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
+                    ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
+                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
                 ]
             )
         else:
             providers.extend(
                 [
                     ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
-                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
                     ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
+                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
                 ]
             )
         providers.append(("DuckDuckGo (HTML)", "ddg-html", _duckduckgo_html_sync, _PROVIDER_TIMEOUT))

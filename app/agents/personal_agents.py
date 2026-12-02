@@ -288,9 +288,13 @@ class PersonalAssistantOrchestrator:
                 )
                 agent_logger.run_finished(session_id, answer, ok=False)
                 logger.warning("Run timed out | session=%s", session_id)
-            except Exception as exc:  # keeps the API/Slack alive on agent failure
+            except Exception:  # keeps the API/Slack alive on agent failure
                 logger.exception("Agent run failed | session=%s", session_id)
-                answer = f"The agents could not complete that request: {exc}"
+                answer = (
+                    "Something went wrong while working on that request, so it was stopped. "
+                    "Please try again, or rephrase it more specifically. "
+                    "(Details are in the server log.)"
+                )
                 agent_logger.run_finished(session_id, answer, ok=False)
             finally:
                 try:

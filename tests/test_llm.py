@@ -206,8 +206,12 @@ def test_failover_reports_when_everything_is_limited():
         asyncio.run(client.create([]))
     message = str(exc.value)
     assert "rate limit" in message.lower()
-    assert "aistudio" in message
     assert "groq" in message.lower()
+    # The chat reply must not expose provider internals or exception names.
+    assert "Error code" not in message
+    assert "RateLimitError" not in message
+    assert "429" not in message
+    assert "org_" not in message
 
 
 def test_failover_non_retryable_error_is_raised_immediately():
