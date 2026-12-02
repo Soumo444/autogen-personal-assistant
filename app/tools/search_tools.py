@@ -40,6 +40,7 @@ DDG_HTML_URL = "https://html.duckduckgo.com/html/"
 WIKI_URL = "https://en.wikipedia.org/w/api.php"
 HN_URL = "https://hn.algolia.com/api/v1/search"
 SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
+GITHUB_API = "https://api.github.com"
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -268,6 +269,105 @@ def _stackoverflow_sync(query: str, max_results: int) -> list[dict]:
     return results
 
 
+def _github_target(query: str) -> tuple[str, str] | None:
+    """Return ``(owner, repo)`` when the question names a GitHub repository."""
+    match = re.search(r"github\.com/([A-Za-z0-9-]{1,39})(?:/([A-Za-z0-9._-]+))?", query, re.I)
+    if not match:
+        return None
+    owner, repo = match.group(1), (match.group(2) or "").rstrip(".")
+    if repo.lower() in {"", "issues", "pulls", "actions", "tree", "blob"}:
+        repo = ""
+    return owner, repo
+
+
+def _github_sync(query: str, max_results: int) -> list[dict]:
+    """GitHub public API - real repository metadata with no key.
+
+    Unauthenticated access allows 60 requests/hour per IP, which is plenty for
+    "tell me about my repo" questions. A rate-limit or 404 returns no rows so
+    the other providers can still answer.
+    """
+    import json as _json
+    import urllib.error
+
+    target = _github_target(query)
+    if not target:
+        return []
+    owner, repo = target
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "AutoGenPersonalAssistant/1.1",
+    }
+
+    def _get(path: str) -> dict:
+        return _json.loads(_http_get(GITHUB_API + path, headers=headers))
+
+    results: list[dict] = []
+    try:
+        if repo:
+            data = _get(f"/repos/{owner}/{repo}")
+            topics = ", ".join(data.get("topics") or [])
+            body = " · ".join(
+                part
+                for part in (
+                    "GitHub",
+                    f"{data.get('stargazers_count', 0)} stars",
+                    f"{data.get('forks_count', 0)} forks",
+                    data.get("language") or "",
+                    f"updated {str(data.get('pushed_at') or '')[:10]}",
+                    topics,
+                )
+                if part
+            )
+            results.append(
+                {
+                    "title": f"{data.get('full_name') or owner + '/' + repo} — {data.get('description') or 'no description'}",
+                    "url": data.get("html_url") or f"https://github.com/{owner}/{repo}",
+                    "body": body,
+                }
+            )
+            return results
+
+        profile = _get(f"/users/{owner}")
+        results.append(
+            {
+                "title": f"{profile.get('name') or owner} (@{owner}) — {profile.get('bio') or 'GitHub profile'}",
+                "url": profile.get("html_url") or f"https://github.com/{owner}",
+                "body": " · ".join(
+                    part
+                    for part in (
+                        "GitHub",
+                        f"{profile.get('public_repos', 0)} public repos",
+                        f"{profile.get('followers', 0)} followers",
+                    )
+                    if part
+                ),
+            }
+        )
+        repos = _get(f"/users/{owner}/repos?sort=updated&per_page={max(1, min(max_results, 8))}")
+        for item in repos if isinstance(repos, list) else []:
+            results.append(
+                {
+                    "title": f"{item.get('name')} — {item.get('description') or 'no description'}",
+                    "url": item.get("html_url") or "",
+                    "body": " · ".join(
+                        part
+                        for part in (
+                            "GitHub",
+                            item.get("language") or "",
+                            f"{item.get('stargazers_count', 0)} stars",
+                            f"updated {str(item.get('pushed_at') or '')[:10]}",
+                        )
+                        if part
+                    ),
+                }
+            )
+    except urllib.error.HTTPError as exc:
+        logger.info("GitHub API returned %s for %s/%s", exc.code, owner, repo)
+        return []
+    return results[:max_results]
+
+
 def _wikipedia_sync(query: str, max_results: int) -> list[dict]:
     """Wikipedia search - encyclopedic fallback that cloud hosts can reach."""
     params = urllib.parse.urlencode(
@@ -378,7 +478,10 @@ class SearchTools:
 
     async def _search_free(self, query: str, max_results: int) -> str:
         """Try the keyless providers in order; return the first useful answer."""
-        providers = [("DuckDuckGo", "ddg", _duckduckgo_sync, 6.0)]
+        providers = []
+        if _github_target(query):
+            providers.append(("GitHub", "github", _github_sync, _PROVIDER_TIMEOUT))
+        providers.append(("DuckDuckGo", "ddg", _duckduckgo_sync, 6.0))
         if _looks_technical(query):
             providers.extend(
                 [

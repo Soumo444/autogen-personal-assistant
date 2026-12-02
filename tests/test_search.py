@@ -112,6 +112,42 @@ def test_all_providers_failing_is_graceful(monkeypatch):
     assert "DDGSException" not in out
 
 
+def test_github_repo_url_is_recognised():
+    assert module._github_target("tell me about github.com/Soumo444/autogen-personal-assistant") == (
+        "Soumo444",
+        "autogen-personal-assistant",
+    )
+    assert module._github_target("repos of https://github.com/Soumo444?tab=repositories") == (
+        "Soumo444",
+        "",
+    )
+    assert module._github_target("github.com/Soumo444/repo/issues") == ("Soumo444", "repo")
+    assert module._github_target("latest ai news") is None
+
+
+def test_github_metadata_is_used_first(monkeypatch):
+    monkeypatch.setattr(
+        module,
+        "_github_sync",
+        lambda q, n: [
+            {
+                "title": "Soumo444/autogen-personal-assistant — free AutoGen assistant",
+                "url": "https://github.com/Soumo444/autogen-personal-assistant",
+                "body": "GitHub · 0 stars · Python · updated 2026-12-02",
+            }
+        ],
+    )
+    for name in ("_duckduckgo_sync", "_google_news_sync", "_hackernews_sync", "_wikipedia_sync"):
+        monkeypatch.setattr(module, name, _boom)
+
+    out = asyncio.run(
+        search_tools.search_web("what is github.com/Soumo444/autogen-personal-assistant", 3)
+    )
+    assert "GitHub" in out
+    assert "autogen-personal-assistant" in out
+    assert "Python" in out
+
+
 def test_results_are_cached(monkeypatch):
     calls = {"n": 0}
 
