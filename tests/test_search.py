@@ -148,6 +148,45 @@ def test_github_metadata_is_used_first(monkeypatch):
     assert "Python" in out
 
 
+def test_github_falls_back_to_mirror_when_rate_limited(monkeypatch):
+    monkeypatch.setattr(module, "_github_api_rows", lambda owner, repo, n: None)
+    monkeypatch.setattr(
+        module,
+        "_github_mirror_rows",
+        lambda owner, repo, n: [
+            {
+                "title": "Soumo444/autogen-personal-assistant — Free multi-agent assistant",
+                "url": "https://github.com/Soumo444/autogen-personal-assistant",
+                "body": "GitHub · 1 stars · 0 forks · updated 2026-12-02",
+            }
+        ],
+    )
+    rows = module._github_sync("details of github.com/Soumo444/autogen-personal-assistant", 3)
+    assert len(rows) == 1
+    assert "1 stars" in rows[0]["body"]
+
+
+def test_github_mirror_formats_repo_payload(monkeypatch):
+    def fake_get(path):
+        if path.startswith("/repos/"):
+            return {
+                "repo": {
+                    "repo": "Soumo444/autogen-personal-assistant",
+                    "description": "Free multi-agent assistant",
+                    "stars": 1,
+                    "forks": 0,
+                    "pushedAt": "2026-12-02T17:10:08Z",
+                }
+            }
+        return {"user": {"username": "Soumo444", "name": "Soumit"}, "repos": []}
+
+    monkeypatch.setattr(module, "_http_get", lambda url, timeout=0, headers=None: __import__("json").dumps(fake_get(url.split(module.UNGH_API)[1])))
+    rows = module._github_mirror_rows("Soumo444", "autogen-personal-assistant", 3)
+    assert rows[0]["url"] == "https://github.com/Soumo444/autogen-personal-assistant"
+    assert "1 stars" in rows[0]["body"]
+    assert "2026-12-02" in rows[0]["body"]
+
+
 def test_results_are_cached(monkeypatch):
     calls = {"n": 0}
 

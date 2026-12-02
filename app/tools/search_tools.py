@@ -41,6 +41,7 @@ WIKI_URL = "https://en.wikipedia.org/w/api.php"
 HN_URL = "https://hn.algolia.com/api/v1/search"
 SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
 GITHUB_API = "https://api.github.com"
+UNGH_API = "https://ungh.cc"
 
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -280,92 +281,143 @@ def _github_target(query: str) -> tuple[str, str] | None:
     return owner, repo
 
 
-def _github_sync(query: str, max_results: int) -> list[dict]:
-    """GitHub public API - real repository metadata with no key.
+def _github_join(*parts: object) -> str:
+    return " · ".join(str(p) for p in parts if p)
 
-    Unauthenticated access allows 60 requests/hour per IP, which is plenty for
-    "tell me about my repo" questions. A rate-limit or 404 returns no rows so
-    the other providers can still answer.
-    """
+
+def _github_api_rows(owner: str, repo: str, max_results: int) -> list[dict] | None:
+    """Full metadata from api.github.com, or ``None`` when rate-limited/blocked."""
     import json as _json
     import urllib.error
 
-    target = _github_target(query)
-    if not target:
-        return []
-    owner, repo = target
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "AutoGenPersonalAssistant/1.1",
     }
 
-    def _get(path: str) -> dict:
+    def _get(path: str) -> object:
         return _json.loads(_http_get(GITHUB_API + path, headers=headers))
 
-    results: list[dict] = []
     try:
         if repo:
             data = _get(f"/repos/{owner}/{repo}")
-            topics = ", ".join(data.get("topics") or [])
-            body = " · ".join(
-                part
-                for part in (
-                    "GitHub",
-                    f"{data.get('stargazers_count', 0)} stars",
-                    f"{data.get('forks_count', 0)} forks",
-                    data.get("language") or "",
-                    f"updated {str(data.get('pushed_at') or '')[:10]}",
-                    topics,
-                )
-                if part
-            )
-            results.append(
+            return [
                 {
                     "title": f"{data.get('full_name') or owner + '/' + repo} — {data.get('description') or 'no description'}",
                     "url": data.get("html_url") or f"https://github.com/{owner}/{repo}",
-                    "body": body,
+                    "body": _github_join(
+                        "GitHub",
+                        f"{data.get('stargazers_count', 0)} stars",
+                        f"{data.get('forks_count', 0)} forks",
+                        data.get("language") or "",
+                        f"updated {str(data.get('pushed_at') or '')[:10]}",
+                        ", ".join(data.get("topics") or []),
+                    ),
                 }
-            )
-            return results
+            ]
 
         profile = _get(f"/users/{owner}")
-        results.append(
+        rows = [
             {
                 "title": f"{profile.get('name') or owner} (@{owner}) — {profile.get('bio') or 'GitHub profile'}",
                 "url": profile.get("html_url") or f"https://github.com/{owner}",
-                "body": " · ".join(
-                    part
-                    for part in (
-                        "GitHub",
-                        f"{profile.get('public_repos', 0)} public repos",
-                        f"{profile.get('followers', 0)} followers",
-                    )
-                    if part
+                "body": _github_join(
+                    "GitHub",
+                    f"{profile.get('public_repos', 0)} public repos",
+                    f"{profile.get('followers', 0)} followers",
                 ),
             }
-        )
+        ]
         repos = _get(f"/users/{owner}/repos?sort=updated&per_page={max(1, min(max_results, 8))}")
         for item in repos if isinstance(repos, list) else []:
-            results.append(
+            rows.append(
                 {
                     "title": f"{item.get('name')} — {item.get('description') or 'no description'}",
                     "url": item.get("html_url") or "",
-                    "body": " · ".join(
-                        part
-                        for part in (
-                            "GitHub",
-                            item.get("language") or "",
-                            f"{item.get('stargazers_count', 0)} stars",
-                            f"updated {str(item.get('pushed_at') or '')[:10]}",
-                        )
-                        if part
+                    "body": _github_join(
+                        "GitHub",
+                        item.get("language") or "",
+                        f"{item.get('stargazers_count', 0)} stars",
+                        f"updated {str(item.get('pushed_at') or '')[:10]}",
                     ),
                 }
             )
-    except urllib.error.HTTPError as exc:
-        logger.info("GitHub API returned %s for %s/%s", exc.code, owner, repo)
+        return rows
+    except (urllib.error.HTTPError, urllib.error.URLError, ValueError) as exc:
+        code = getattr(exc, "code", "network")
+        logger.info("GitHub API unavailable (%s) for %s/%s; using mirror", code, owner, repo)
+        return None
+
+
+def _github_mirror_rows(owner: str, repo: str, max_results: int) -> list[dict]:
+    """Keyless GitHub mirror (ungh.cc) for hosts whose shared IP is rate-limited.
+
+    The mirror has no language/topics fields, so those are simply omitted
+    instead of being invented.
+    """
+    import json as _json
+    import urllib.error
+
+    def _get(path: str) -> dict:
+        return _json.loads(_http_get(UNGH_API + path, headers={"Accept": "application/json"}))
+
+    try:
+        if repo:
+            data = _get(f"/repos/{owner}/{repo}").get("repo") or {}
+            return [
+                {
+                    "title": f"{data.get('repo') or owner + '/' + repo} — {data.get('description') or 'no description'}",
+                    "url": f"https://github.com/{data.get('repo') or owner + '/' + repo}",
+                    "body": _github_join(
+                        "GitHub",
+                        f"{data.get('stars', 0)} stars",
+                        f"{data.get('forks', 0)} forks",
+                        f"updated {str(data.get('pushedAt') or '')[:10]}",
+                    ),
+                }
+            ]
+
+        user = _get(f"/users/{owner}").get("user") or {}
+        repos = (_get(f"/users/{owner}/repos").get("repos") or [])[: max(1, min(max_results, 8))]
+        rows = [
+            {
+                "title": f"{user.get('name') or owner} (@{user.get('username') or owner}) — GitHub profile",
+                "url": f"https://github.com/{user.get('username') or owner}",
+                "body": _github_join("GitHub", "public repositories"),
+            }
+        ]
+        for item in repos:
+            rows.append(
+                {
+                    "title": f"{item.get('name')} — {item.get('description') or 'no description'}",
+                    "url": f"https://github.com/{item.get('repo') or owner + '/' + item.get('name')}",
+                    "body": _github_join(
+                        "GitHub",
+                        f"{item.get('stars', 0)} stars",
+                        f"updated {str(item.get('pushedAt') or '')[:10]}",
+                    ),
+                }
+            )
+        return rows
+    except (urllib.error.HTTPError, urllib.error.URLError, ValueError) as exc:
+        logger.info("GitHub mirror unavailable (%s) for %s/%s", getattr(exc, "code", "network"), owner, repo)
         return []
-    return results[:max_results]
+
+
+def _github_sync(query: str, max_results: int) -> list[dict]:
+    """Real repository metadata with no API key.
+
+    api.github.com allows 60 requests/hour per IP, which cloud hosts share and
+    exhaust quickly, so a ``None`` result falls back to a keyless mirror.
+    """
+    target = _github_target(query)
+    if not target:
+        return []
+    owner, repo = target
+    rows = _github_api_rows(owner, repo, max_results)
+    if rows is None:
+        rows = _github_mirror_rows(owner, repo, max_results)
+    return rows[:max_results]
 
 
 def _wikipedia_sync(query: str, max_results: int) -> list[dict]:
