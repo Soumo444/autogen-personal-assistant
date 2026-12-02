@@ -95,6 +95,13 @@ class PersonalAssistantOrchestrator:
         ]
         search_tools_set = [
             FunctionTool(search_tools.search_web, description="Search the live web and return cited results."),
+            FunctionTool(
+                search_tools.lookup_github,
+                description=(
+                    "Look up a GitHub user or repository (stars, forks, description, last update, "
+                    "repo list). Use for any GitHub URL, username or 'my repos' question."
+                ),
+            ),
         ]
         return gmail_tools, calendar_tools_set, weather_tools_set, search_tools_set
 

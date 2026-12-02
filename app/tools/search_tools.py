@@ -577,6 +577,49 @@ class SearchTools:
                 return answer
         return ""
 
+    async def lookup_github(self, account: str, max_results: int = 5) -> str:
+        """Look up a GitHub user or repository and return real metadata.
+
+        Use this instead of a general web search whenever the user asks about a
+        GitHub repository, profile, stars, forks or "what repos do I have".
+
+        Args:
+            account: A GitHub URL, "owner/repo", or a username such as Soumo444.
+            max_results: How many repositories to include (1-8).
+        """
+        raw = (account or "").strip()
+        if not raw:
+            return "Error: a GitHub username, repository or URL is required."
+
+        max_results = max(1, min(int(max_results), 8))
+        cleaned = re.sub(r"^https?://", "", raw, flags=re.I)
+        cleaned = re.sub(r"^(www\.)?github\.com/", "", cleaned, flags=re.I)
+        cleaned = cleaned.split("?", 1)[0].split("#", 1)[0].strip("/").lstrip("@")
+        cleaned = re.sub(r"\.git$", "", cleaned, flags=re.I)
+
+        parts = [p for p in cleaned.split("/") if p]
+        if not parts:
+            return "Error: a GitHub username, repository or URL is required."
+        owner = parts[0]
+        repo = re.sub(r"[^A-Za-z0-9._-]", "", parts[1]) if len(parts) > 1 else ""
+
+        key = f"github:{owner.lower()}/{repo.lower()}:{max_results}"
+        cached = _CACHE.get(key)
+        if cached and cached[0] > time.time():
+            return cached[1]
+
+        rows = await asyncio.to_thread(_github_api_rows, owner, repo, max_results)
+        if rows is None:
+            rows = await asyncio.to_thread(_github_mirror_rows, owner, repo, max_results)
+        answer = _format(rows, "GitHub")
+        if not answer:
+            return (
+                f"No public GitHub data found for {owner}{'/' + repo if repo else ''}. "
+                "Ask the user to check the spelling, or the repository may be private."
+            )
+        _CACHE[key] = (time.time() + _CACHE_TTL, answer)
+        return answer
+
     def _unavailable(self, query: str) -> str:
         return (
             "Web search is temporarily unavailable from this server. "

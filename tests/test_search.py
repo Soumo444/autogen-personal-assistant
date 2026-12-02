@@ -187,6 +187,43 @@ def test_github_mirror_formats_repo_payload(monkeypatch):
     assert "2026-12-02" in rows[0]["body"]
 
 
+def test_lookup_github_accepts_url_owner_repo_and_username(monkeypatch):
+    calls = []
+
+    def fake_api(owner, repo, n):
+        calls.append((owner, repo))
+        return [
+            {
+                "title": f"{owner}/{repo or 'repos'} — example",
+                "url": f"https://github.com/{owner}/{repo}",
+                "body": "GitHub · 1 stars",
+            }
+        ]
+
+    monkeypatch.setattr(module, "_github_api_rows", fake_api)
+    module._reset_health()
+
+    for value, expected in [
+        ("https://github.com/Soumo444/autogen-personal-assistant", ("Soumo444", "autogen-personal-assistant")),
+        ("github.com/Soumo444", ("Soumo444", "")),
+        ("Soumo444/autogen-personal-assistant.git", ("Soumo444", "autogen-personal-assistant")),
+        ("@Soumo444", ("Soumo444", "")),
+    ]:
+        module._reset_health()
+        out = asyncio.run(module.search_tools.lookup_github(value, 3))
+        assert "Source: GitHub" in out
+        assert calls[-1] == expected
+
+
+def test_lookup_github_explains_missing_repo(monkeypatch):
+    monkeypatch.setattr(module, "_github_api_rows", lambda owner, repo, n: None)
+    monkeypatch.setattr(module, "_github_mirror_rows", lambda owner, repo, n: [])
+    module._reset_health()
+    out = asyncio.run(module.search_tools.lookup_github("Soumo444/does-not-exist", 3))
+    assert "No public GitHub data" in out
+    assert "private" in out
+
+
 def test_results_are_cached(monkeypatch):
     calls = {"n": 0}
 

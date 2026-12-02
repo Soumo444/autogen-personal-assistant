@@ -79,6 +79,8 @@ SEARCH_DESCRIPTION = (
 
 SEARCH_PROMPT = f"""You are SearchAgent, the research specialist on a personal-assistant team.
 Use search_web for anything current or outside your training data.
+For GitHub repositories, profiles, stars or "what repos do I have", call lookup_github
+once with the URL, owner/repo or username instead of a general web search.
 
 Guidance:
 - Prefer one well-formed query over many vague ones.
@@ -93,8 +95,8 @@ Guidance:
 
 DIRECT_PROMPT = f"""You are the user's personal assistant, handling one request end to end.
 You have the full toolset: Gmail (search_emails, read_email, send_email), Google
-Calendar (list_events, find_free_slots, create_event), weather (get_weather) and web
-search (search_web).
+Calendar (list_events, find_free_slots, create_event), weather (get_weather), web
+search (search_web) and GitHub lookup (lookup_github).
 
 How to act:
 - Answer the request directly and briefly; call a tool only when live data or an
@@ -105,6 +107,8 @@ How to act:
   conflicts with list_events/find_free_slots, then create_event once.
 - Weather: use a clear city name and report units, conditions and rain chance.
 - Current facts/news: search_web once with a well-formed query and cite the sources.
+- GitHub: call lookup_github with the repository URL, owner/repo or username; never
+  guess stars, forks or repo names.
 
 Formatting (this is read on a phone):
 - Never use markdown tables. They are unreadable on a phone.
