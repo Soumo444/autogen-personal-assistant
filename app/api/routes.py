@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.personal_agents import orchestrator
 from app.api.auth import require_user
-from app.api.google_oauth import is_owner_device, resolve_uid
+from app.api.google_oauth import hydrate_session, is_owner_device, resolve_uid
 from app.config import settings
 from app.services import google_auth, slack_service
 from app.services.llm import provider_summary
@@ -85,6 +85,10 @@ async def chat(
     user: str = Depends(require_user),
 ) -> ChatResponse:
     uid = resolve_uid(user)
+    # A free Render deploy wipes the token files; the encrypted browser cookie
+    # restores this visitor's sign-in so they are not asked to reconnect.
+    if uid:
+        uid = hydrate_session(http) or uid
     ip = http.client.host if http.client else "unknown"
     if not _chat_rate_ok(ip):
         raise HTTPException(

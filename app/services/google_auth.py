@@ -90,10 +90,92 @@ def save_user_token(uid: str, creds: Credentials, email: str = "") -> None:
         path.chmod(0o600)
     except OSError:
         pass
+    clear_revoked(uid)
     _cache.pop(uid, None)
     _services.pop((uid, "gmail", "v1"), None)
     _services.pop((uid, "calendar", "v3"), None)
     logger.info("Stored Google token for session %s (%s)", uid[:8], email or "no email")
+
+
+def user_token_payload(uid: str | None) -> dict[str, Any] | None:
+    """The stored token dict for a session, if any (used by the cookie vault)."""
+    if not uid:
+        return None
+    try:
+        path = _user_file(uid)
+    except ValueError:
+        return None
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    token = data.get("token") if isinstance(data, dict) else None
+    if not isinstance(token, dict):
+        return None
+    return {"token": token, "email": str(data.get("email") or "")}
+
+
+def restore_user_token(uid: str, payload: dict[str, Any]) -> bool:
+    """Rebuild a session token file from an encrypted browser cookie.
+
+    Only used when the on-disk copy is gone (a redeploy wiped it), so a newer
+    token that was just refreshed is never overwritten.
+    """
+    if not uid or not isinstance(payload, dict):
+        return False
+    token = payload.get("token")
+    if not isinstance(token, dict) or not token.get("refresh_token"):
+        return False
+    try:
+        path = _user_file(uid)
+    except ValueError:
+        return False
+    if path.exists():
+        return False
+    if _revoked_file(uid).exists():
+        return False
+    data = {"token": token, "email": str(payload.get("email") or "")}
+    try:
+        path.write_text(json.dumps(data), encoding="utf-8")
+        path.chmod(0o600)
+    except OSError:
+        logger.warning("Could not restore the Google token for session %s", uid[:8])
+        return False
+    _cache.pop(uid, None)
+    logger.info("Restored Google token for session %s from the browser cookie", uid[:8])
+    return True
+
+
+def _revoked_file(uid: str):
+    return _user_file(uid).with_suffix(".revoked")
+
+
+def mark_revoked(uid: str) -> None:
+    """Remember that this session clicked Disconnect.
+
+    Without this, a browser that ignores ``Max-Age=0`` could hand the encrypted
+    cookie back on the next request and silently undo the sign-out.
+    """
+    try:
+        path = _revoked_file(uid)
+    except ValueError:
+        return
+    try:
+        path.write_text("1", encoding="utf-8")
+        path.chmod(0o600)
+    except OSError:
+        logger.warning("Could not record the Google disconnect for session %s", uid[:8])
+
+
+def clear_revoked(uid: str) -> None:
+    try:
+        path = _revoked_file(uid)
+    except ValueError:
+        return
+    if path.exists():
+        path.unlink()
 
 
 def clear_user_token(uid: str) -> None:

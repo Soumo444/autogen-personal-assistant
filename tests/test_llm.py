@@ -282,6 +282,25 @@ def test_all_providers_error_is_user_facing():
     assert "429" not in message
 
 
+def test_daily_quota_fails_fast_instead_of_retrying_the_chain():
+    class _DailyQuota(_FakeCandidate):
+        async def create(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            self.calls += 1
+            raise openai.RateLimitError(
+                "quota",
+                response=httpx.Response(429, request=httpx.Request("POST", "https://x.test")),
+                body={"message": "free-models-per-day limit reached"},
+            )
+
+    cand = _DailyQuota()
+    client = llm.FailoverChatCompletionClient([("a", cand)], rounds=3, backoff=1)
+
+    with pytest.raises(llm.AllProvidersUnavailable):
+        asyncio.run(client.create([]))
+    assert cand.calls == 1
+    assert client._worth_retrying([]) is False
+
+
 def test_summary_shape(monkeypatch):
     monkeypatch.setattr(config.settings, "llm_provider", "openrouter")
     monkeypatch.setattr(config.settings, "openrouter_api_key", "sk-or-fake")

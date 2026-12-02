@@ -15,6 +15,7 @@ from app.config import settings
 
 def test_direct_profile_picks_one_domain():
     assert _direct_profile("check my inbox for mails from Rahul") == "email"
+    assert _direct_profile("latest email from my sister") == "email"
     assert _direct_profile("what is on my calendar tomorrow") == "calendar"
     assert _direct_profile("weather in Kathmandu today") == "weather"
     assert _direct_profile("details of github.com/Soumo444") == "search"

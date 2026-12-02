@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.config import settings
-from app.services import google_auth
+from app.services import google_auth, token_vault
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,7 @@ SID_COOKIE = "ag_sid"
 STATE_COOKIE = "ag_oauth_state"
 REDIRECT_COOKIE = "ag_oauth_redirect"
 VERIFIER_COOKIE = "ag_oauth_verifier"
+TOKEN_COOKIE = token_vault.COOKIE
 _SID_RE = re.compile(r"^[a-f0-9]{32}$")
 _COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 
@@ -67,6 +68,23 @@ def ensure_session(request: Request, response: Response) -> str:
 def current_session(request: Request) -> str:
     sid = request.cookies.get(SID_COOKIE, "")
     return sid if _SID_RE.match(sid) else ""
+
+
+def hydrate_session(request: Request) -> str:
+    """Rebuild a wiped token file from the visitor's encrypted cookie.
+
+    A free Render service loses its disk on every deploy. The OAuth callback
+    keeps a sealed copy in the browser, so this restores sign-in silently
+    instead of asking the visitor to connect Google again.
+    """
+    sid = current_session(request)
+    if not sid or google_auth.has_user_token(sid):
+        return sid
+    sealed = request.cookies.get(TOKEN_COOKIE, "")
+    payload = token_vault.open_for(sid, sealed)
+    if payload:
+        google_auth.restore_user_token(sid, payload)
+    return sid
 
 
 def _normalise_loopback_host(host: str) -> str:
@@ -288,6 +306,10 @@ async def google_callback(
     google_auth.save_user_token(sid, creds, email)
 
     response = RedirectResponse("/?google=connected", status_code=303)
+    sealed = token_vault.seal(sid, google_auth.user_token_payload(sid) or {})
+    if sealed:
+        # Survives the next redeploy, when Render wipes the disk.
+        response.set_cookie(TOKEN_COOKIE, sealed, **_cookie_kwargs(request))
     response.delete_cookie(STATE_COOKIE, path="/")
     response.delete_cookie(REDIRECT_COOKIE, path="/")
     response.delete_cookie(VERIFIER_COOKIE, path="/")
@@ -306,7 +328,7 @@ def _profile_email(creds) -> str:
 # --------------------------------------------------------------------------- #
 @router.get("/auth/google/status")
 async def google_status(request: Request) -> dict:
-    sid = current_session(request)
+    sid = hydrate_session(request)
     owner_mode = is_owner_device(request) and settings.path(settings.google_token_file).exists()
     return {
         "connected": google_auth.has_user_token(sid),
@@ -317,10 +339,18 @@ async def google_status(request: Request) -> dict:
 
 
 @router.post("/auth/google/disconnect")
-async def google_disconnect(request: Request) -> dict:
+async def google_disconnect(request: Request, response: Response) -> dict:
     sid = current_session(request)
     if sid:
+        google_auth.mark_revoked(sid)
         google_auth.clear_user_token(sid)
+    # Overwrite as well as expire: a client that ignores Max-Age still ends up
+    # holding a value that cannot decrypt, so access cannot be restored.
+    response.set_cookie(
+        TOKEN_COOKIE,
+        "revoked",
+        **{**_cookie_kwargs(request), "max_age": 0},
+    )
     return {"connected": False}
 
 

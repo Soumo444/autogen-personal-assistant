@@ -75,6 +75,13 @@ def _direct_profile(task: str) -> str:
     """
     lowered = task.lower()
     hits = [name for name, words in _DOMAIN_WORDS.items() if any(w in lowered for w in words)]
+    if not hits:
+        return "all"
+    # "latest email from X" also looks like a search, but the mailbox is the
+    # point. Weather/calendar stay combined because they are often an action on
+    # top of a mail request.
+    if "email" in hits and not ({"weather", "calendar"} & set(hits)):
+        return "email"
     return hits[0] if len(hits) == 1 else "all"
 
 

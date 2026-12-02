@@ -425,6 +425,8 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                         _short(exc),
                     )
             if round_no + 1 < self._rounds:
+                if not self._worth_retrying(round_errors):
+                    break
                 wait = self._pause_before_retry(round_no, round_errors)
                 logger.warning(
                     "All %d LLM candidates failed; retrying the chain in %.0fs",
@@ -433,6 +435,17 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                 )
                 await asyncio.sleep(wait)
         raise AllProvidersUnavailable(_all_failed_message(errors))
+
+    @staticmethod
+    def _worth_retrying(round_errors: list[BaseException]) -> bool:
+        """A quota that resets tomorrow will not clear inside this request.
+
+        Waiting and re-walking the chain only adds ~40s to the reply and burns
+        more of the free quota, so give up immediately and let the user know.
+        """
+        if not round_errors:
+            return False
+        return any(_cooldown_seconds(exc) <= 45.0 for exc in round_errors)
 
     def _pause_before_retry(self, round_no: int, round_errors: list[BaseException]) -> float:
         """Free tiers cap tokens/requests per minute; a 1s retry cannot recover.
