@@ -7,6 +7,8 @@ layers never touch AutoGen directly. It is created once per process.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
@@ -296,17 +298,49 @@ class PersonalAssistantOrchestrator:
             return True
         return self._SEQUENTIAL.search(task) is None
 
+    def _facts_path(self, session_id: str):
+        # Hash the id: API clients use ids like "api" that are not file-safe.
+        digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
+        directory = settings.path(settings.agent_facts_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / f"{digest}.json"
+
+    def _load_facts(self, session_id: str) -> dict[str, list[str]]:
+        """Reload details after a free-tier restart wiped process memory."""
+        try:
+            raw = json.loads(self._facts_path(session_id).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        clean: dict[str, list[str]] = {}
+        for key in ("github", "emails", "names"):
+            values = raw.get(key)
+            if isinstance(values, list):
+                clean[key] = [str(v) for v in values if isinstance(v, str)][-5:]
+        return clean
+
     def _learn(self, session_id: str, task: str) -> None:
-        facts = self._facts.setdefault(session_id, {})
+        facts = self._facts.get(session_id)
+        if facts is None:
+            facts = self._load_facts(session_id)
+            self._facts[session_id] = facts
         for key, values in _extract_facts(task).items():
             bucket = facts.setdefault(key, [])
             for value in values:
                 if value not in bucket:
                     bucket.append(value)
             del bucket[:-5]
+        try:
+            self._facts_path(session_id).write_text(json.dumps(facts), encoding="utf-8")
+        except OSError:  # pragma: no cover - best effort, memory still works
+            logger.debug("Could not persist conversation facts", exc_info=True)
 
     def _facts_block(self, session_id: str) -> str:
-        facts = self._facts.get(session_id) or {}
+        facts = self._facts.get(session_id)
+        if facts is None:
+            facts = self._load_facts(session_id)
+            self._facts[session_id] = facts
         lines: list[str] = []
         if facts.get("github"):
             lines.append("- GitHub: " + ", ".join(facts["github"][-3:]))

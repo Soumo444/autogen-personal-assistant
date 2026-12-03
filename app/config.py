@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # Too low a cap makes the agent stop halfway and ask the user to continue.
     agent_max_tool_iterations: int = 8
     direct_max_tool_iterations: int = 24
+    # Per-conversation durable details (name, links, addresses), so a free-tier
+    # sleep/restart does not make the assistant ask for them again.
+    agent_facts_dir: str = ".secrets/facts"
     default_timezone: str = "UTC"
 
     # ---- Tools ----

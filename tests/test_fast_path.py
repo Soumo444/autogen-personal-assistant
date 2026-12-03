@@ -80,6 +80,21 @@ def orch(monkeypatch):
     return o
 
 
+@pytest.fixture(autouse=True)
+def facts_dir(tmp_path, monkeypatch):
+    # Never write conversation facts into the real checkout during tests.
+    monkeypatch.setattr(settings, "agent_facts_dir", str(tmp_path / "facts"))
+
+
+def test_facts_survive_a_process_restart():
+    first = PersonalAssistantOrchestrator()
+    first._remember("restart-1", "My GitHub is https://github.com/Soumo444", "ok")
+
+    second = PersonalAssistantOrchestrator()  # simulates a free-tier restart
+    context = second._with_history("email my project update", "restart-1")
+    assert "github.com/Soumo444" in context
+
+
 @pytest.mark.parametrize(
     "task",
     [
