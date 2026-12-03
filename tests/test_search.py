@@ -306,23 +306,38 @@ def test_unrelated_results_are_rejected():
 
 def test_jina_reader_markdown_is_parsed(monkeypatch):
     markdown = """
-## [10 Best Weather APIs - Geekflare](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F&rut=abc)
+Title: free weather api at DuckDuckGo
 
-[![Image 1](https://example.com/icon.ico)](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F)
+URL Source: https://lite.duckduckgo.com/lite/?q=free+weather+api
 
-[Geekflare compares ten **free weather APIs** for developers building dashboards.](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F)
+Markdown Content:
+1.[10 Best Weather APIs - Geekflare](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F&rut=abc)
+10 **Best****Weather**APIs for developers building free weather dashboards.
+geekflare.com/weather/
 
-## [Open-Meteo docs](https://open-meteo.com/en/docs)
-
-[No API key required for non-commercial use.](https://open-meteo.com/en/docs)
+2.[Open-Meteo docs](https://open-meteo.com/en/docs)
+No API key required for non-commercial free weather use, global coverage.
+open-meteo.com/en/docs
 """
     monkeypatch.setattr(module, "_http_get", lambda *a, **k: markdown)
 
     rows = module._jina_search_sync("free weather api", 2)
     assert [row["title"] for row in rows] == ["10 Best Weather APIs - Geekflare", "Open-Meteo docs"]
     assert rows[0]["url"] == "https://geekflare.com/weather/"
-    assert "free weather APIs" in rows[0]["body"]
+    assert "free weather dashboards" in rows[0]["body"]
     assert "**" not in rows[0]["body"]
+    # The bare domain line Jina adds is not used as the snippet.
+    assert rows[1]["body"].startswith("No API key required")
+
+
+def test_jina_reader_bot_challenge_is_reported(monkeypatch):
+    monkeypatch.setattr(
+        module,
+        "_http_get",
+        lambda *a, **k: "Unfortunately, bots use DuckDuckGo too. Please complete the following challenge.",
+    )
+    with pytest.raises(RuntimeError):
+        module._jina_search_sync("anything", 2)
 
 
 def test_brave_key_is_used_when_configured(monkeypatch):
@@ -397,3 +412,8 @@ def test_bing_news_covers_for_google_news(monkeypatch):
     out = asyncio.run(search_tools.search_web("who won the Premier League match yesterday", 3))
     assert "Bing News" in out
     assert "https://example.com/premier-league" in out
+
+
+def test_bold_fragments_are_cleaned_without_gluing_words():
+    messy = "10 **Best****Weather**APIs for **developer**-focused reviews , from Open-Meteo."
+    assert module._tidy_snippet(messy) == "10 Best Weather APIs for developer-focused reviews, from Open-Meteo."

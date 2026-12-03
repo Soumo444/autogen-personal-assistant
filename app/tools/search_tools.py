@@ -44,7 +44,7 @@ SERPER_URL = "https://google.serper.dev/search"
 NEWS_URL = "https://news.google.com/rss/search"
 BING_NEWS_URL = "https://www.bing.com/news/search"
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
-JINA_DDG_URL = "https://r.jina.ai/http://duckduckgo.com/html/?q="
+JINA_LITE_URL = "https://r.jina.ai/https://lite.duckduckgo.com/lite/?q="
 WIKI_URL = "https://en.wikipedia.org/w/api.php"
 HN_URL = "https://hn.algolia.com/api/v1/search"
 SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
@@ -273,34 +273,61 @@ def _duckduckgo_html_sync(query: str, max_results: int) -> list[dict]:
     return results
 
 
-def _jina_search_sync(query: str, max_results: int) -> list[dict]:
-    """DuckDuckGo HTML fetched through Jina Reader (keyless, different IP).
+def _tidy_snippet(text: str) -> str:
+    """Drop markdown emphasis that DuckDuckGo sprinkles inside words.
 
-    DuckDuckGo blocks many cloud IPs directly. r.jina.ai fetches the page from
-    its own servers and returns markdown, which keeps general web search
-    working on a hosted deployment without any API key.
+    DuckDuckGo bolds every matched fragment (``**free****weather****API**``), so
+    removing the markers alone glues words together and replacing them with a
+    space leaves gaps before punctuation.
+    """
+    cleaned = re.sub(r"\s+", " ", text.replace("**", " ")).strip()
+    cleaned = re.sub(r"\s+([,.;:!?)\]])", r"\1", cleaned)
+    cleaned = re.sub(r"([(\[])\s+", r"\1", cleaned)
+    cleaned = re.sub(r"\s+-", "-", cleaned)
+    return cleaned
+
+
+def _jina_search_sync(query: str, max_results: int) -> list[dict]:
+    """DuckDuckGo lite fetched through Jina Reader (keyless, different egress IP).
+
+    DuckDuckGo blocks cloud IPs directly, and r.jina.ai answers HTTP 422 for the
+    old ``/html/`` endpoint, but the ``lite`` endpoint renders as a numbered
+    markdown list in about half a second. That makes this the fastest general
+    web index available to a hosted deployment with no API key.
     """
     raw = _http_get(
-        JINA_DDG_URL + urllib.parse.quote(query),
-        timeout=25,
-        headers={"Accept": "text/plain", "X-Return-Format": "markdown"},
+        JINA_LITE_URL + urllib.parse.quote(query),
+        timeout=15,
+        headers={"Accept": "text/plain"},
     )
-    if "Verifying you're not a bot" in raw or "CAPTCHA" in raw:
-        raise RuntimeError("DuckDuckGo served a captcha through the reader")
+    lowered = raw.lower()
+    if "anomaly" in lowered or "bots use duckduckgo" in lowered or "captcha" in lowered:
+        raise RuntimeError("DuckDuckGo served a bot challenge through the reader")
 
-    headings = list(re.compile(r"^##\s+\[(.+?)\]\((https?://[^)\s]+)\)\s*$", re.M).finditer(raw))
+    if "Markdown Content:" in raw:
+        raw = raw.split("Markdown Content:", 1)[1]
+
+    # Lite renders "1.[Title](url)" followed by a snippet and a bare domain.
+    matches = list(
+        re.compile(r"^\s*\d+\.\s*\[(.+?)\]\((https?://[^)\s]+)\)\s*$", re.M).finditer(raw)
+    )
     results: list[dict] = []
-    for index, match in enumerate(headings[:max_results]):
+    for index, match in enumerate(matches[:max_results]):
         title = _clean(match.group(1))
         link = html_lib.unescape(match.group(2))
         if "uddg=" in link:
             link = urllib.parse.unquote(
                 urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("uddg", [link])[0]
             )
-        tail_end = headings[index + 1].start() if index + 1 < len(headings) else len(raw)
+        tail_end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
         tail = raw[match.end() : tail_end]
-        snippets = re.findall(r"^\[([^\]]{40,})\]\(", tail, re.M)
-        body = re.sub(r"\*\*", "", _clean(snippets[0])) if snippets else ""
+        body = ""
+        for line in tail.splitlines():
+            candidate = _clean(line)
+            # Skip the bare "example.com/path" line Jina adds under each result.
+            if len(candidate) >= 30 and " " in candidate:
+                body = _tidy_snippet(candidate)
+                break
         results.append({"title": title or "Untitled", "url": link, "body": body})
     return results
 
@@ -739,8 +766,8 @@ class SearchTools:
         if _github_target(query):
             providers.append(("GitHub", "github", _github_sync, _PROVIDER_TIMEOUT))
 
-        ddg = ("DuckDuckGo", "ddg", _duckduckgo_sync, 10.0)
-        jina = ("DuckDuckGo (reader)", "jina", _jina_search_sync, 20.0)
+        ddg = ("DuckDuckGo", "ddg", _duckduckgo_sync, 8.0)
+        jina = ("DuckDuckGo (reader)", "jina", _jina_search_sync, 15.0)
         news = ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT)
         bing_news = ("Bing News", "bing-news", _bing_news_sync, _PROVIDER_TIMEOUT)
         stackoverflow = ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT)
@@ -750,16 +777,16 @@ class SearchTools:
 
         kind = _query_kind(query)
         if kind == "news":
-            # Google News RSS is keyless and works from cloud hosts, while the
-            # general index is often blocked. Put it first for dated questions.
-            providers.extend([news, bing_news, ddg, jina, hackernews, ddg_html])
+            # Google News RSS is keyless; Bing News is the same idea from a
+            # different network. Both beat the general index for dated questions.
+            providers.extend([news, bing_news, jina, ddg, hackernews, ddg_html])
         elif kind == "tech":
-            providers.extend([stackoverflow, ddg, jina, hackernews, news, bing_news, ddg_html])
+            providers.extend([stackoverflow, jina, ddg, hackernews, news, bing_news, ddg_html])
         elif kind == "define":
             # Encyclopedic questions are the one case where Wikipedia is right.
-            providers.extend([ddg, jina, wikipedia, news, bing_news, hackernews, ddg_html])
+            providers.extend([jina, ddg, wikipedia, news, bing_news, hackernews, ddg_html])
         else:
-            providers.extend([ddg, jina, news, bing_news, hackernews, ddg_html])
+            providers.extend([jina, ddg, news, bing_news, hackernews, ddg_html])
 
         fallback = ""
         started = time.monotonic()

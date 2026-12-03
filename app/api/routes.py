@@ -72,48 +72,6 @@ async def info() -> dict:
     return {"name": "AutoGen Personal Assistant", "commit": commit, **provider_summary()}
 
 
-@router.get("/probe-search", include_in_schema=False)
-async def probe_search(request: Request, q: str) -> dict:
-    """TEMPORARY diagnostic: which search providers work from this host's IP."""
-    import asyncio
-
-    from app.tools import search_probe as probe
-
-    expected = os.environ.get("PROBE_KEY", "")
-    if not expected or request.headers.get("x-probe-key") != expected:
-        raise HTTPException(status_code=404, detail="Not found")
-
-    candidates = {
-        "mojeek": probe.mojeek,
-        "lite_ddg": probe.lite_ddg,
-        "bing_html": probe.bing_html,
-        "searx": probe.searx,
-        "qwant": probe.qwant,
-        "marginalia": probe.marginalia,
-        "jina_plain": probe.jina_plain,
-    }
-    out: dict[str, dict] = {}
-    for name, func in candidates.items():
-        started = time.monotonic()
-        try:
-            rows = await asyncio.wait_for(asyncio.to_thread(func, q, 5), timeout=25)
-            out[name] = {
-                "ok": True,
-                "n": len(rows),
-                "s": round(time.monotonic() - started, 1),
-                "first": (rows[0].get("title") or "")[:70] if rows else "",
-                "url": (rows[0].get("url") or "")[:80] if rows else "",
-                "raw": "" if rows else probe.LAST.get(name, "")[:1500],
-            }
-        except Exception as exc:
-            out[name] = {
-                "ok": False,
-                "err": f"{type(exc).__name__}: {str(exc)[:90]}",
-                "s": round(time.monotonic() - started, 1),
-            }
-    return {"query": q, "providers": out}
-
-
 @router.get("/agents", tags=["system"])
 async def list_agents(_: str = Depends(require_user)) -> dict:
     await orchestrator.start()
