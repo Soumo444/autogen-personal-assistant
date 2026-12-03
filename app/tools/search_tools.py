@@ -42,6 +42,7 @@ TAVILY_URL = "https://api.tavily.com/search"
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 SERPER_URL = "https://google.serper.dev/search"
 NEWS_URL = "https://news.google.com/rss/search"
+BING_NEWS_URL = "https://www.bing.com/news/search"
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
 JINA_DDG_URL = "https://r.jina.ai/http://duckduckgo.com/html/?q="
 WIKI_URL = "https://en.wikipedia.org/w/api.php"
@@ -195,6 +196,45 @@ def _google_news_sync(query: str, max_results: int) -> list[dict]:
         if len(results) >= max_results:
             break
     return results
+
+
+def _bing_news_sync(query: str, max_results: int) -> list[dict]:
+    """Bing News RSS - keyless, fast, and usually reachable from cloud hosts.
+
+    Google News blocks some datacenter IPs, so this is the second news source.
+    A sports question is expanded with "results" so Bing does not return an
+    unrelated match from another sport.
+    """
+    lowered = query.lower()
+    if any(word in lowered for word in ("premier league", "football", "soccer", "champions league")):
+        query = f"{query} football results"
+    elif any(word in lowered for word in ("cricket", "ipl", "test match")):
+        query = f"{query} cricket results"
+
+    params = urllib.parse.urlencode({"q": query, "format": "rss"})
+    root = ET.fromstring(_http_get(f"{BING_NEWS_URL}?{params}"))
+
+    results: list[dict] = []
+    for item in root.iter("item"):
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        if not title or not link:
+            continue
+        published = (item.findtext("pubDate") or "").strip()
+        description = _clean(item.findtext("description") or "")
+        body = " · ".join(part for part in ("Bing News", published, description[:220]) if part)
+        results.append({"title": title, "url": _unwrap_bing(link), "body": body})
+        if len(results) >= max_results:
+            break
+    return results
+
+
+def _unwrap_bing(link: str) -> str:
+    """Bing RSS wraps publisher links in an apiclick redirect; unwrap it."""
+    if "bing.com" not in link or "apiclick" not in link:
+        return link
+    real = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("url")
+    return real[0] if real else link
 
 
 def _duckduckgo_html_sync(query: str, max_results: int) -> list[dict]:
@@ -702,6 +742,7 @@ class SearchTools:
         ddg = ("DuckDuckGo", "ddg", _duckduckgo_sync, 14.0)
         jina = ("DuckDuckGo (reader)", "jina", _jina_search_sync, 25.0)
         news = ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT)
+        bing_news = ("Bing News", "bing-news", _bing_news_sync, _PROVIDER_TIMEOUT)
         stackoverflow = ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT)
         wikipedia = ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT)
         hackernews = ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT)
@@ -711,14 +752,14 @@ class SearchTools:
         if kind == "news":
             # Google News RSS is keyless and works from cloud hosts, while the
             # general index is often blocked. Put it first for dated questions.
-            providers.extend([news, ddg, hackernews, ddg_html])
+            providers.extend([news, bing_news, ddg, jina, hackernews, ddg_html])
         elif kind == "tech":
-            providers.extend([stackoverflow, ddg, jina, hackernews, news, ddg_html])
+            providers.extend([stackoverflow, ddg, jina, hackernews, news, bing_news, ddg_html])
         elif kind == "define":
             # Encyclopedic questions are the one case where Wikipedia is right.
-            providers.extend([ddg, jina, wikipedia, news, hackernews, ddg_html])
+            providers.extend([ddg, jina, wikipedia, news, bing_news, hackernews, ddg_html])
         else:
-            providers.extend([ddg, jina, news, hackernews, ddg_html])
+            providers.extend([ddg, jina, news, bing_news, hackernews, ddg_html])
 
         fallback = ""
         started = time.monotonic()

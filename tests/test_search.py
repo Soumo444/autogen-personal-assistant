@@ -352,3 +352,48 @@ def test_a_failing_keyed_provider_falls_back_to_the_free_chain(monkeypatch):
     )
     out = asyncio.run(search_tools.search_web("free result query", 3))
     assert "https://example.com/f" in out
+
+
+def test_bing_news_rss_is_parsed_and_unwrapped(monkeypatch):
+    rss = """<?xml version="1.0" encoding="utf-8"?><rss><channel>
+    <item>
+      <title>Arsenal 2-2 Manchester City</title>
+      <link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2fexample.com%2freport&amp;c=1</link>
+      <pubDate>Thu, 03 Dec 2026 20:00:00 GMT</pubDate>
+      <description>Match report and highlights.</description>
+    </item>
+    </channel></rss>"""
+    seen = {}
+
+    def fake_get(url, *args, **kwargs):
+        seen["url"] = url
+        return rss
+
+    monkeypatch.setattr(module, "_http_get", fake_get)
+    rows = module._bing_news_sync("Premier League match report", 2)
+    assert rows[0]["url"] == "https://example.com/report"
+    assert "Arsenal 2-2 Manchester City" in rows[0]["title"]
+    assert "Match report" in rows[0]["body"]
+    # A football question is narrowed so Bing does not return another sport.
+    assert "football+results" in seen["url"] or "football%20results" in seen["url"]
+
+
+def test_bing_news_covers_for_google_news(monkeypatch):
+    monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
+    monkeypatch.setattr(module, "_google_news_sync", _boom)
+    monkeypatch.setattr(
+        module,
+        "_bing_news_sync",
+        lambda q, n: [
+            {
+                "title": "English Premier League: Who Won Yesterday's Arsenal Vs Chelsea Match?",
+                "url": "https://example.com/premier-league",
+                "body": "Bing News · today",
+            }
+        ],
+    )
+
+    out = asyncio.run(search_tools.search_web("who won the Premier League match yesterday", 3))
+    assert "Bing News" in out
+    assert "https://example.com/premier-league" in out
