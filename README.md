@@ -321,9 +321,10 @@ assistant says live weather is briefly unavailable — it never shows an error c
 
 **Web search** tries:
 
-1. **DuckDuckGo via `ddgs`** (Yahoo/Mojeek backends — fast and cloud-friendly).
-2. **DuckDuckGo through Jina Reader** (`r.jina.ai`, keyless) — a different egress
-   IP, so it keeps working when direct DuckDuckGo is blocked.
+1. **DuckDuckGo lite through Jina Reader** (`r.jina.ai`, keyless, ~1 s) — a
+   different egress IP, so it keeps working when DuckDuckGo blocks the host
+   (the full `html` endpoint answers 422 from Render; `lite` does not).
+2. **DuckDuckGo via `ddgs`** (Yahoo/Mojeek backends) — direct, when reachable.
 3. **Google News RSS** — first choice for news and "who won…" questions.
    **Bing News RSS** answers the same questions from a different network when
    Google News blocks the host's IP (it does on Render).
