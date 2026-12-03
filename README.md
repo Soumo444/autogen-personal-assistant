@@ -137,7 +137,8 @@ So there are two paths:
 | Request | Path | Model calls |
 |---|---|---|
 | Single intent (weather, one inbox question, one booking) | one agent with all tools | 1–2 |
-| Sequential ("then", "also", "finally", long or multi-question) | Magentic-One | 5+ |
+| Any email request, even "send these 5 mails" | one agent, looping over the mails | 2–6 |
+| Sequential non-email ("then", "also", long or multi-question) | Magentic-One | 5+ |
 
 Measured on the same machine, Groq carrying the load:
 
@@ -159,6 +160,14 @@ Three changes did that:
 
 Failed candidates are parked on disk (`.cache/llm_cooldowns.json`), so a restart
 no longer re-tests a provider whose daily quota is already gone.
+
+**It remembers what you already told it.** Within a conversation the agent keeps
+the durable details - your name, GitHub link, email addresses - separately from
+the short recent-turn recap. A follow-up like "now email that to Priya" uses the
+link from ten minutes ago instead of asking you to paste it again. It also
+writes a sensible subject when you did not give one, sends every requested mail
+in the same run, and only asks a question when a recipient address is genuinely
+missing.
 
 ---
 

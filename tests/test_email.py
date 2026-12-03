@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import importlib
 
@@ -60,3 +61,30 @@ def test_html_to_text_drops_scripts_and_styles():
     assert "alert(1)" not in text
     assert "color:red" not in text
     assert "Hello" in text and "World" in text
+
+
+def test_subject_is_derived_from_the_body_instead_of_asking():
+    assert email_tools._subject_from("Hi Priya,\n\nHere is the project update.") == (
+        "Hi Priya"
+    )
+    assert email_tools._subject_from("- **AI/ML guidance** for your project") == (
+        "AI/ML guidance for your project"
+    )
+    assert email_tools._subject_from("   \n\n") == "Message from your assistant"
+
+
+def test_multiple_recipients_are_accepted_and_bad_ones_are_named(monkeypatch):
+    async def _not_connected():
+        raise email_tools.GoogleNotConnected("Google is not connected for this browser.")
+
+    monkeypatch.setattr(email_tools, "_gmail_service", _not_connected)
+
+    async def run(to):
+        return await email_tools.email_tools.send_email(to, "", "Body text")
+
+    ok = asyncio.run(run("a@example.com, b@example.com"))
+    assert "not connected" in ok.lower(), "valid recipients should reach the Gmail step"
+
+    bad = asyncio.run(run("a@example.com, not-an-address"))
+    assert "not-an-address" in bad
+    assert "valid email" in bad.lower()

@@ -62,10 +62,44 @@ def clean_model_text(text: str) -> str:
 
 _DOMAIN_WORDS: dict[str, tuple[str, ...]] = {
     "email": ("email", "gmail", "inbox", "mailbox", "unread", "sender", "attachment"),
-    "calendar": ("calendar", "meeting", "appointment", "schedule", "free slot", "my events"),
+    "calendar": (
+        "calendar",
+        "meeting",
+        "appointment",
+        "schedule",
+        "free slot",
+        "my events",
+        "remind",
+        "reminder",
+    ),
     "weather": ("weather", "forecast", "temperature", "rain", "humidity", "wind speed"),
     "search": ("github", "search the web", "news", "latest", "price", "who won", "wikipedia"),
 }
+
+# Durable details a user gives once and should never have to repeat. They are
+# kept per conversation, separately from the short recent-turn recap, because a
+# link mentioned three turns ago is exactly what a follow-up email needs.
+_GITHUB_FACT = re.compile(
+    r"(?:https?://)?(?:www\.)?github\.com/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)?",
+    re.IGNORECASE,
+)
+_EMAIL_FACT = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_NAME_FACT = re.compile(
+    r"\b(?:my name is|i am|i'm|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3})",
+    re.IGNORECASE,
+)
+
+
+def _extract_facts(text: str) -> dict[str, list[str]]:
+    cleaned = {
+        "github": [
+            re.sub(r"^(?:https?://)?(?:www\.)?", "", v.rstrip(".,);"), flags=re.IGNORECASE)
+            for v in _GITHUB_FACT.findall(text or "")
+        ],
+        "emails": _EMAIL_FACT.findall(text or ""),
+        "names": _NAME_FACT.findall(text or ""),
+    }
+    return {k: [v for v in values if v] for k, values in cleaned.items() if any(values)}
 
 
 def _direct_profile(task: str) -> str:
@@ -79,9 +113,15 @@ def _direct_profile(task: str) -> str:
         return "all"
     # "latest email from X" also looks like a search, but the mailbox is the
     # point. Weather/calendar stay combined because they are often an action on
-    # top of a mail request.
-    if "email" in hits and not ({"weather", "calendar"} & set(hits)):
-        return "email"
+    # top of a mail request. An explicit "search the web and email me" keeps the
+    # full toolset, since it genuinely needs two domains.
+    if "email" in hits:
+        wants_web = re.search(
+            r"search (?:the )?(?:web|internet|online)|google |look up (?:online|on the web)",
+            lowered,
+        )
+        if not ({"weather", "calendar"} & set(hits)) and not wants_web:
+            return "email"
     return hits[0] if len(hits) == 1 else "all"
 
 
@@ -95,6 +135,7 @@ class PersonalAssistantOrchestrator:
         self._lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._history: dict[str, list[tuple[str, str]]] = {}
+        self._facts: dict[str, dict[str, list[str]]] = {}
 
     # ------------------------------------------------------------------ setup
     def _create_model_client(self):
@@ -102,7 +143,15 @@ class PersonalAssistantOrchestrator:
 
         return create_model_client()
 
-    def _agent(self, name: str, description: str, prompt: str, tools: list[FunctionTool]) -> AssistantAgent:
+    def _agent(
+        self,
+        name: str,
+        description: str,
+        prompt: str,
+        tools: list[FunctionTool],
+        *,
+        max_iterations: int | None = None,
+    ) -> AssistantAgent:
         return AssistantAgent(
             name=name,
             description=description,
@@ -110,7 +159,7 @@ class PersonalAssistantOrchestrator:
             model_client=self._model_client,
             tools=tools,
             reflect_on_tool_use=True,
-            max_tool_iterations=5,
+            max_tool_iterations=max_iterations or settings.agent_max_tool_iterations,
         )
 
     def _tool_sets(self):
@@ -191,6 +240,7 @@ class PersonalAssistantOrchestrator:
             f"Handles a single request directly ({profile} tools).",
             prompts.DIRECT_PROMPT,
             tools,
+            max_iterations=settings.direct_max_tool_iterations,
         )
 
     async def start(self) -> None:
@@ -239,18 +289,55 @@ class PersonalAssistantOrchestrator:
             return False
         if task.count("\n") > 3 or task.count("?") > 1:
             return False
+        # Sending several emails is one worker looping over items, not a
+        # planning problem. Magentic-One would spend 5-6 model calls on it and
+        # make a slow free model feel broken. Other domains keep the planner.
+        if _direct_profile(task) == "email":
+            return True
         return self._SEQUENTIAL.search(task) is None
+
+    def _learn(self, session_id: str, task: str) -> None:
+        facts = self._facts.setdefault(session_id, {})
+        for key, values in _extract_facts(task).items():
+            bucket = facts.setdefault(key, [])
+            for value in values:
+                if value not in bucket:
+                    bucket.append(value)
+            del bucket[:-5]
+
+    def _facts_block(self, session_id: str) -> str:
+        facts = self._facts.get(session_id) or {}
+        lines: list[str] = []
+        if facts.get("github"):
+            lines.append("- GitHub: " + ", ".join(facts["github"][-3:]))
+        if facts.get("emails"):
+            lines.append("- Email addresses from earlier: " + ", ".join(facts["emails"][-6:]))
+        if facts.get("names"):
+            lines.append("- The user's name: " + facts["names"][-1])
+        if not lines:
+            return ""
+        return (
+            "Known details from earlier in this conversation. Use them as-is and "
+            "never ask the user to repeat them:\n" + "\n".join(lines)
+        )
 
     def _with_history(self, task: str, session_id: str) -> str:
         history = self._history.get(session_id, [])
-        if not history:
+        facts = self._facts_block(session_id)
+        if not history and not facts:
             return task
-        # Keep this short: free tiers cap tokens per minute, and a long recap
-        # can cost more than the actual question.
-        recent = "\n".join(
-            f"User: {u[:300]}\nAssistant: {a[:500]}" for u, a in history[-2:]
-        )
-        return f"Recent conversation in this thread:\n{recent}\n\nNew request: {task}"
+        # Keep this short: free tiers cap tokens per minute. Durable links and
+        # addresses live in the facts block, so two recent turns are enough.
+        parts: list[str] = []
+        if facts:
+            parts.append(facts)
+        if history:
+            recent = "\n".join(
+                f"User: {u[:500]}\nAssistant: {a[:400]}" for u, a in history[-2:]
+            )
+            parts.append(f"Recent conversation in this thread:\n{recent}")
+        parts.append(f"New request: {task}")
+        return "\n\n".join(parts)
 
     def _task_with_context(self, task: str, session_id: str) -> str:
         # The date line is part of the task, not just the agent prompts, so
@@ -258,8 +345,9 @@ class PersonalAssistantOrchestrator:
         return f"{_now_line()}\n\n{self._with_history(task, session_id)}"
 
     def _remember(self, session_id: str, task: str, answer: str) -> None:
+        self._learn(session_id, task)
         history = self._history.setdefault(session_id, [])
-        history.append((task[:300], answer[:500]))
+        history.append((task[:500], answer[:400]))
         del history[:-2]
 
     async def _consume(self, task: str, session_id: str) -> TaskResult | None:
@@ -299,7 +387,7 @@ class PersonalAssistantOrchestrator:
                 "That answer did not come back cleanly. Please ask again - a different "
                 "model should handle it."
             )
-        return "No textual answer was produced."
+        return "I couldn't get a usable answer from the model just now. Please ask again in a moment."
 
     async def run(self, task: str, session_id: str = "default", user: str | None = None) -> str:
         """Run one task to completion and return the final user-facing answer.

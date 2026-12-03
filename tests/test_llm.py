@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -299,6 +300,40 @@ def test_daily_quota_fails_fast_instead_of_retrying_the_chain():
         asyncio.run(client.create([]))
     assert cand.calls == 1
     assert client._worth_retrying([]) is False
+
+
+def test_last_successful_provider_is_tried_first():
+    first, second = _FakeCandidate(), _FakeCandidate()
+    client = llm.FailoverChatCompletionClient([("a", first), ("b", second)])
+    client._last_used = "b"
+    assert client._ordered()[0][0] == "b"
+
+    client._cooldown["b"] = time.monotonic() + 60
+    assert client._ordered()[0][0] == "a", "a parked provider must not be preferred"
+
+
+def test_failover_skips_a_model_that_returns_nothing():
+    class _Empty(_FakeCandidate):
+        async def create(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            self.calls += 1
+            return SimpleNamespace(content="")
+
+    empty = _Empty()
+    good = _FakeCandidate()
+    client = llm.FailoverChatCompletionClient([("empty", empty), ("good", good)], rounds=1)
+
+    assert asyncio.run(client.create([])) == "answer"
+    assert empty.calls == 1
+    assert client.last_used == "good"
+
+
+def test_empty_reply_detection():
+    assert llm._is_empty_reply(SimpleNamespace(content="")) is True
+    assert llm._is_empty_reply(SimpleNamespace(content="   ")) is True
+    assert llm._is_empty_reply(SimpleNamespace(content=[])) is True
+    assert llm._is_empty_reply(SimpleNamespace(content=None)) is True
+    assert llm._is_empty_reply(SimpleNamespace(content="hi")) is False
+    assert llm._is_empty_reply(SimpleNamespace(content=[object()])) is False
 
 
 def test_summary_shape(monkeypatch):

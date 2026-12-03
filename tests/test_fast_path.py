@@ -9,8 +9,39 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.personal_agents import PersonalAssistantOrchestrator, _direct_profile
+from app.agents.personal_agents import (
+    PersonalAssistantOrchestrator,
+    _direct_profile,
+    _extract_facts,
+)
 from app.config import settings
+
+
+def test_facts_capture_links_addresses_and_names():
+    facts = _extract_facts(
+        "I'm Soumojit Sarkar. My GitHub is https://github.com/Soumo444 and "
+        "you can also reach me at soumo0155@gmail.com."
+    )
+    assert "github.com/Soumo444" in facts["github"]
+    assert "soumo0155@gmail.com" in facts["emails"]
+    assert facts["names"] == ["Soumojit Sarkar"]
+
+
+def test_facts_survive_later_turns_that_do_not_repeat_them():
+    o = PersonalAssistantOrchestrator()
+    o._remember("s1", "My GitHub is https://github.com/Soumo444", "Noted.")
+    o._remember("s1", "Thanks", "You're welcome.")
+    o._remember("s1", "Send the update to priya@example.com", "Sent.")
+
+    context = o._with_history("Now email my AI/ML guidance to the same address", "s1")
+    assert "github.com/Soumo444" in context, "an earlier link must not be forgotten"
+    assert "priya@example.com" in context
+    assert "never ask" in context.lower()
+
+
+def test_empty_conversation_context_is_left_untouched():
+    o = PersonalAssistantOrchestrator()
+    assert o._with_history("hello", "fresh") == "hello"
 
 
 def test_direct_profile_picks_one_domain():
@@ -23,7 +54,21 @@ def test_direct_profile_picks_one_domain():
 
 def test_direct_profile_keeps_everything_when_ambiguous():
     assert _direct_profile("email me the weather forecast") == "all"
+    assert _direct_profile("search the web for AI news and email me the summary") == "all"
     assert _direct_profile("hello there") == "all"
+
+
+def test_several_emails_stay_on_the_direct_worker(orch):
+    task = (
+        "Send two short emails now: one to a@example.com saying 'first', "
+        "and one to b@example.com saying 'second'. Send both, no questions."
+    )
+    assert orch._use_fast_path(task) is True
+
+
+def test_a_genuine_multi_step_request_keeps_the_planner(orch):
+    task = "Search the web for AI news, then email me a summary and add a meeting tomorrow."
+    assert orch._use_fast_path(task) is False
 
 
 @pytest.fixture()

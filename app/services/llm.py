@@ -380,7 +380,12 @@ class FailoverChatCompletionClient(ChatCompletionClient):
             self._last_used = label
 
     def _ordered(self) -> list[tuple[str, OpenAIChatCompletionClient]]:
-        """Healthy candidates first; cooling-down ones only as a last resort."""
+        """Healthy candidates first; cooling-down ones only as a last resort.
+
+        The provider that answered last time goes to the front: free tiers rate
+        limit per model, so re-probing a model that just returned 429 on every
+        call adds tens of seconds to each reply.
+        """
         now = time.monotonic()
         fresh: list[tuple[str, OpenAIChatCompletionClient]] = []
         parked: list[tuple[str, OpenAIChatCompletionClient]] = []
@@ -389,6 +394,11 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                 parked.append(item)
             else:
                 fresh.append(item)
+        if self._last_used:
+            for index, item in enumerate(fresh):
+                if item[0] == self._last_used and index:
+                    fresh.insert(0, fresh.pop(index))
+                    break
         if parked:
             logger.debug("Parking %d rate-limited candidate(s)", len(parked))
         return fresh + parked
@@ -406,6 +416,13 @@ class FailoverChatCompletionClient(ChatCompletionClient):
                         )
                         errors.append((label, RuntimeError("unparsed tool call")))
                         round_errors.append(RuntimeError("unparsed tool call"))
+                        continue
+                    if _is_empty_reply(result):
+                        logger.warning(
+                            "LLM candidate %s returned an empty reply; trying next", label
+                        )
+                        errors.append((label, RuntimeError("empty reply")))
+                        round_errors.append(RuntimeError("empty reply"))
                         continue
                     self._note_success(label)
                     return result
@@ -502,6 +519,23 @@ def _has_unparsed_tool_call(result: Any) -> bool:
         if isinstance(text, str) and any(tag in text for tag in _TAGGED_TOOL_CALLS):
             return True
     return False
+
+
+def _is_empty_reply(result: Any) -> bool:
+    """True for a completion with no text and no tool call.
+
+    A weak free model occasionally returns nothing at all. Accepting it shows
+    the user "No textual answer was produced", so treat it as a bad candidate
+    and let failover try the next provider.
+    """
+    if not hasattr(result, "content"):
+        return False
+    content = result.content
+    if isinstance(content, str):
+        return not content.strip()
+    if isinstance(content, (list, tuple)):
+        return len(content) == 0
+    return content is None
 
 
 def _all_failed_message(errors: list[tuple[str, BaseException]]) -> str:

@@ -18,6 +18,22 @@ logger = logging.getLogger(__name__)
 
 _METADATA_HEADERS = ["From", "To", "Subject", "Date"]
 _BLOCK_TAGS = re.compile(r"(?i)<\s*(br|/p|/div|/tr|/li|/h[1-6]|/table)\s*/?>")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+def _subject_from(body: str) -> str:
+    """A short, sensible subject when the caller did not supply one.
+
+    Asking the user "what subject?" for every mail is friction; a derived
+    subject is always better than blocking the send.
+    """
+    for raw in (body or "").splitlines():
+        line = re.sub(r"^[\s>*#\-•]+", "", raw).strip()
+        line = re.sub(r"[*_`]+", "", line)
+        if line:
+            line = line[:90].rstrip(" .,;:")
+            return line[:1].upper() + line[1:]
+    return "Message from your assistant"
 
 
 def _decode(data: str) -> str:
@@ -235,23 +251,30 @@ class GmailTools:
             f"---{truncated}\n{body[:4000]}"
         )
 
-    async def send_email(self, to: str, subject: str, body: str) -> str:
+    async def send_email(self, to: str, subject: str = "", body: str = "") -> str:
         """Send an email from the authenticated Gmail account.
 
         Args:
             to: Recipient address (comma-separate multiple recipients).
-            subject: Email subject.
+            subject: Email subject. Optional - a clear one is derived from the body
+                when omitted, so a missing subject never blocks a send.
             body: Plain-text email body.
         """
-        if not to or not subject:
-            return "Error: both 'to' and 'subject' are required."
-        if "@" not in to:
-            return "Error: 'to' must be an email address."
+        recipients = [a.strip() for a in re.split(r"[,;]+", to or "") if a.strip()]
+        if not recipients:
+            return "Error: 'to' is required (the recipient's email address)."
+        bad = [a for a in recipients if not _EMAIL_RE.fullmatch(a)]
+        if bad:
+            return "Error: not a valid email address: " + ", ".join(bad)
+
+        subject = " ".join((subject or "").split())[:150] or _subject_from(body)
+        body = (body or "").strip() or subject
+        to_header = ", ".join(recipients)
 
         message = EmailMessage()
-        message["To"] = to
+        message["To"] = to_header
         message["Subject"] = subject
-        message.set_content(body or "")
+        message.set_content(body)
 
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
         try:
@@ -267,8 +290,11 @@ class GmailTools:
         except HttpError as exc:
             return f"Failed to send email: HTTP {exc.resp.status} {exc.reason}"
 
-        logger.info("Email sent to %s (id=%s)", to, sent.get("id"))
-        return f"Email sent to {to} with subject {subject!r} (message id {sent.get('id')})."
+        logger.info("Email sent to %s (id=%s)", to_header, sent.get("id"))
+        return (
+            f"Email sent to {to_header} with subject {subject!r} "
+            f"(message id {sent.get('id')})."
+        )
 
 
 email_tools = GmailTools()

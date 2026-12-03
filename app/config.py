@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     # one-agent path (1-2 model calls instead of 5-6). Big latency win.
     agent_fast_path: bool = True
     fast_path_max_chars: int = 400
+    # A direct request that sends several emails needs one tool call per mail.
+    # Too low a cap makes the agent stop halfway and ask the user to continue.
+    agent_max_tool_iterations: int = 8
+    direct_max_tool_iterations: int = 24
     default_timezone: str = "UTC"
 
     # ---- Tools ----
