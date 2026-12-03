@@ -26,10 +26,17 @@ def _boom(query, max_results):
 
 
 def test_duckduckgo_when_it_works(monkeypatch):
+    monkeypatch.setattr(module, "_stackoverflow_sync", _boom)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
+    monkeypatch.setattr(module, "_google_news_sync", _boom)
+    monkeypatch.setattr(module, "_hackernews_sync", _boom)
+    monkeypatch.setattr(module, "_duckduckgo_html_sync", _boom)
     monkeypatch.setattr(
         module,
         "_duckduckgo_sync",
-        lambda q, n: [{"title": "Example", "href": "https://example.com", "body": "snippet"}],
+        lambda q, n: [
+            {"title": "Python asyncio example", "href": "https://example.com", "body": "snippet"}
+        ],
     )
 
     out = asyncio.run(search_tools.search_web("python asyncio", 3))
@@ -40,6 +47,7 @@ def test_duckduckgo_when_it_works(monkeypatch):
 
 def test_falls_back_to_google_news_when_duckduckgo_fails(monkeypatch):
     monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
     monkeypatch.setattr(
         module,
         "_google_news_sync",
@@ -60,6 +68,7 @@ def test_falls_back_to_google_news_when_duckduckgo_fails(monkeypatch):
 
 def test_hacker_news_is_used_before_wikipedia(monkeypatch):
     monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
     monkeypatch.setattr(module, "_google_news_sync", _boom)
     monkeypatch.setattr(
         module,
@@ -75,6 +84,7 @@ def test_hacker_news_is_used_before_wikipedia(monkeypatch):
 
 def test_stack_overflow_is_preferred_for_code_questions(monkeypatch):
     monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
     monkeypatch.setattr(module, "_google_news_sync", _boom)
     monkeypatch.setattr(
         module,
@@ -97,6 +107,7 @@ def test_empty_query_is_rejected():
 def test_all_providers_failing_is_graceful(monkeypatch):
     for name in (
         "_duckduckgo_sync",
+        "_jina_search_sync",
         "_google_news_sync",
         "_hackernews_sync",
         "_wikipedia_sync",
@@ -137,7 +148,7 @@ def test_github_metadata_is_used_first(monkeypatch):
             }
         ],
     )
-    for name in ("_duckduckgo_sync", "_google_news_sync", "_hackernews_sync", "_wikipedia_sync"):
+    for name in ("_duckduckgo_sync", "_jina_search_sync", "_google_news_sync", "_hackernews_sync", "_wikipedia_sync"):
         monkeypatch.setattr(module, name, _boom)
 
     out = asyncio.run(
@@ -237,6 +248,7 @@ def test_definition_question_skips_stack_overflow(monkeypatch):
         raise AssertionError("Stack Overflow must not serve a 'why is' question")
 
     monkeypatch.setattr(module, "_duckduckgo_sync", _boom)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
     monkeypatch.setattr(module, "_stackoverflow_sync", _never)
     monkeypatch.setattr(
         module,
@@ -256,8 +268,87 @@ def test_results_are_cached(monkeypatch):
         return [{"title": "Cached", "href": "https://example.net", "body": "body"}]
 
     monkeypatch.setattr(module, "_duckduckgo_sync", counting)
+    monkeypatch.setattr(module, "_jina_search_sync", _boom)
+    monkeypatch.setattr(module, "_google_news_sync", _boom)
+    monkeypatch.setattr(module, "_hackernews_sync", _boom)
+    monkeypatch.setattr(module, "_duckduckgo_html_sync", _boom)
 
     first = asyncio.run(search_tools.search_web("same query", 3))
     second = asyncio.run(search_tools.search_web("same query", 3))
     assert first == second
     assert calls["n"] == 1
+
+
+def test_a_year_in_the_question_does_not_make_it_news():
+    # "best free weather API ... 2026" used to be routed to Google News and
+    # answered with unrelated AI headlines.
+    assert module._query_kind("best free weather API for developers in 2026") == "general"
+    assert module._query_kind("latest AI news 2026") == "news"
+
+
+def test_unrelated_results_are_rejected():
+    junk = [{"title": "API", "url": "https://en.wikipedia.org/wiki/API", "body": "weather report"}]
+    assert module._relevant(junk, "best free weather api for developers", "general") is False
+
+    good = [
+        {
+            "title": "10 Best Weather APIs for Developers in 2026 - Geekflare",
+            "url": "https://geekflare.com/guides/weather-api/",
+            "body": "free weather api comparison",
+        }
+    ]
+    assert module._relevant(good, "best free weather api for developers", "general") is True
+
+    # News headlines paraphrase the question, so any shared term is enough.
+    headline = [{"title": "Bournemouth news: Brighton stalemate ends run", "url": "x", "body": "BBC"}]
+    assert module._relevant(headline, "who won the Premier League match yesterday", "news") is True
+
+
+def test_jina_reader_markdown_is_parsed(monkeypatch):
+    markdown = """
+## [10 Best Weather APIs - Geekflare](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F&rut=abc)
+
+[![Image 1](https://example.com/icon.ico)](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F)
+
+[Geekflare compares ten **free weather APIs** for developers building dashboards.](https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgeekflare.com%2Fweather%2F)
+
+## [Open-Meteo docs](https://open-meteo.com/en/docs)
+
+[No API key required for non-commercial use.](https://open-meteo.com/en/docs)
+"""
+    monkeypatch.setattr(module, "_http_get", lambda *a, **k: markdown)
+
+    rows = module._jina_search_sync("free weather api", 2)
+    assert [row["title"] for row in rows] == ["10 Best Weather APIs - Geekflare", "Open-Meteo docs"]
+    assert rows[0]["url"] == "https://geekflare.com/weather/"
+    assert "free weather APIs" in rows[0]["body"]
+    assert "**" not in rows[0]["body"]
+
+
+def test_brave_key_is_used_when_configured(monkeypatch):
+    monkeypatch.setattr(config.settings, "brave_api_key", "test-key")
+    monkeypatch.setattr(config.settings, "tavily_api_key", "")
+
+    async def fake_brave(query, max_results):
+        return [{"title": "Brave result", "url": "https://example.com/b", "body": "from Brave"}]
+
+    monkeypatch.setattr(module, "_brave", fake_brave)
+    out = asyncio.run(search_tools.search_web("some query", 3))
+    assert "Source: Brave" in out
+    assert "https://example.com/b" in out
+
+
+def test_a_failing_keyed_provider_falls_back_to_the_free_chain(monkeypatch):
+    monkeypatch.setattr(config.settings, "brave_api_key", "test-key")
+
+    async def broken(query, max_results):
+        raise RuntimeError("quota exceeded")
+
+    monkeypatch.setattr(module, "_brave", broken)
+    monkeypatch.setattr(
+        module,
+        "_duckduckgo_sync",
+        lambda q, n: [{"title": "Free result", "url": "https://example.com/f", "body": "free search"}],
+    )
+    out = asyncio.run(search_tools.search_web("free result query", 3))
+    assert "https://example.com/f" in out

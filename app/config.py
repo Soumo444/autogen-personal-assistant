@@ -56,6 +56,8 @@ class Settings(BaseSettings):
 
     # ---- Tools ----
     tavily_api_key: str = ""
+    brave_api_key: str = ""
+    serper_api_key: str = ""
     weather_units: str = "metric"
 
     # ---- Google ----

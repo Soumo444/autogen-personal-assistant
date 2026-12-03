@@ -44,8 +44,8 @@ Gmail API  Calendar   Open-Meteo  Google News / HN / SO / Tavily
 | Component | Provider | Cost | Key needed |
 |---|---|---|---|
 | Orchestrator LLM | **OpenRouter** `baidu/ernie-5.5-flash-preview:free` | **Free** | 1 free key |
-| Web search | Google News · Hacker News · Stack Overflow · Wikipedia (keyless) / Tavily (optional) | **Free** | none |
-| Weather | Open-Meteo | **Free** (non-commercial) | none |
+| Web search | DuckDuckGo/Yahoo · Jina Reader · Google News · Hacker News · Stack Overflow (keyless) / Brave or Tavily (optional) | **Free** | none |
+| Weather | Open-Meteo → wttr.in → MET Norway | **Free** | none |
 | Gmail + Calendar | Google APIs | **Free** | OAuth app (free) |
 | Slack | Events API or **Socket Mode** | **Free** | free app |
 | Web UI + API | FastAPI | **Free** | none |
@@ -305,25 +305,43 @@ Add `SLACK_SIGNING_SECRET`, run the server, expose it (`ngrok http 8000` free ti
 Cloudflare Tunnel), then set **Event Subscriptions → Request URL** to
 `https://<public>/slack/events` and subscribe to `app_mention` + `message.im`.
 
-### Better search (optional)
+### Better search and weather (optional)
 
-Search works with **no key at all** by trying several free sources in order:
+Both work with **no key at all**, because hosted services block a lot of cloud IPs:
 
-1. **DuckDuckGo** (`ddgs`) — best general results, but it throttles cloud IPs, so it
-   often fails on Render.
-2. **Google News RSS** — fresh headlines and links, allowed from datacenter IPs.
-3. **Hacker News** (Algolia) — tech and news discussion.
-4. **Stack Overflow** — automatically preferred for programming questions.
-5. **Wikipedia** — encyclopedic facts.
-6. **DuckDuckGo HTML** — last resort (frequently bot-challenged).
+**Weather** tries three free, keyless providers in order:
 
-A provider that fails is skipped for 10 minutes instead of slowing every request, and
-answers are cached for 5 minutes. If every provider is down the assistant says plainly
-that it could not search instead of inventing results.
+1. **Open-Meteo** — best data, no key.
+2. **wttr.in** — keyless, geocodes and forecasts in one call.
+3. **MET Norway** — keyless, government-grade forecast (OpenStreetMap geocoding).
 
-For noticeably better answers, add Tavily's free tier (1,000 credits/month, no card):
-`TAVILY_API_KEY=...`. It is tried first and silently falls back to the free chain above
-when it fails or the quota is gone.
+A 429 from one provider is *not* retried (that wasted ~7 s); the next provider
+answers instead, and results are cached for 5 minutes. If all three are down the
+assistant says live weather is briefly unavailable — it never shows an error code.
+
+**Web search** tries:
+
+1. **DuckDuckGo via `ddgs`** (Yahoo/Mojeek backends — fast and cloud-friendly).
+2. **DuckDuckGo through Jina Reader** (`r.jina.ai`, keyless) — a different egress
+   IP, so it keeps working when direct DuckDuckGo is blocked.
+3. **Google News RSS** — first choice for news and "who won…" questions.
+4. **Stack Overflow** — first choice for programming questions.
+5. **Hacker News** and **Wikipedia** — discussion and encyclopedic facts.
+
+Unrelated result sets are rejected instead of shown, a failing provider is skipped
+for 10 minutes, and answers are cached for 5 minutes.
+
+Free upgrades (all no-card, and the app falls back silently if a quota runs out):
+
+| Service | Free tier | Env var |
+|---|---|---|
+| **Brave Search API** | 2,000 queries/month | `BRAVE_API_KEY` |
+| **Tavily** | 1,000 credits/month | `TAVILY_API_KEY` |
+| **Serper.dev** | 2,500 starter credits | `SERPER_API_KEY` |
+
+Weather alternatives if you ever want a paid SLA: OpenWeatherMap (1,000 calls/day
+free, key required) or Visual Crossing (1,000 records/day free). You do not need
+either — the three keyless providers above are enough for personal use.
 
 ---
 
@@ -343,8 +361,8 @@ app/
 ├── tools/
 │   ├── email_tools.py       GmailTools   (search / read / send)
 │   ├── calendar_tools.py    CalendarTools(list / create / free slots)
-│   ├── weather_tools.py     WeatherTools (Open-Meteo)
-│   └── search_tools.py      SearchTools  (DuckDuckGo ⇄ Tavily)
+│   ├── weather_tools.py     WeatherTools (Open-Meteo → wttr.in → MET Norway)
+│   └── search_tools.py      SearchTools  (DuckDuckGo/Jina → news → HN → SO)
 ├── services/
 │   ├── llm.py               provider registry (Gemini/Groq/OpenRouter/Ollama/OpenAI)
 │   ├── google_auth.py       owner token + per-user tokens, cached per identity
@@ -473,7 +491,7 @@ Tavily beyond its free tier, or hosting.
 | A friend's page says "Connect Google" | Expected: each visitor authorises their own account once; nobody needs Google Cloud |
 | Cloudflare `429 Tunnelstore request failed` | Quick tunnels are rate-limited per IP — wait a few minutes, or use `--provider ngrok` |
 | `Google is not connected for this browser` | Click **Connect Google**; the saved owner token is only used on the owner's own machine |
-| Search "temporarily unavailable" | Every free source is cooling down (a provider that fails is skipped for 10 minutes). Retry in a minute, or add `TAVILY_API_KEY` for the best quality |
+| Search "temporarily unavailable" | Every free source is cooling down (a provider that fails is skipped for 10 minutes). Retry in a minute, or add a free `BRAVE_API_KEY` / `TAVILY_API_KEY` for the best quality |
 | Answers slow | Switch to `groq` (fastest) or `nemotron-3.5-lightning:free` |
 | Is my fix live? | `GET /info` returns `commit` — Render sets `RENDER_GIT_COMMIT` on every deploy |
 

@@ -34,9 +34,16 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+# ddgs/primp log every backend probe at INFO, which drowns the app log.
+for _noisy in ("ddgs", "primp"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
+
 TAVILY_URL = "https://api.tavily.com/search"
+BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
+SERPER_URL = "https://google.serper.dev/search"
 NEWS_URL = "https://news.google.com/rss/search"
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+JINA_DDG_URL = "https://r.jina.ai/http://duckduckgo.com/html/?q="
 WIKI_URL = "https://en.wikipedia.org/w/api.php"
 HN_URL = "https://hn.algolia.com/api/v1/search"
 SO_URL = "https://api.stackexchange.com/2.3/search/advanced"
@@ -103,17 +110,60 @@ async def _tavily(payload: dict) -> dict:
         return response.json()
 
 
+async def _brave(query: str, max_results: int) -> list[dict]:
+    """Brave Search API - free tier 2,000 queries/month, no card."""
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.get(
+            BRAVE_URL,
+            params={"q": query, "count": max_results},
+            headers={
+                "Accept": "application/json",
+                "X-Subscription-Token": settings.brave_api_key,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+    return [
+        {"title": item.get("title"), "url": item.get("url"), "body": item.get("description")}
+        for item in ((data.get("web") or {}).get("results") or [])[:max_results]
+    ]
+
+
+async def _serper(query: str, max_results: int) -> list[dict]:
+    """Serper.dev Google results - free starter credits, no card."""
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        response = await client.post(
+            SERPER_URL,
+            json={"q": query, "num": max_results},
+            headers={"X-API-KEY": settings.serper_api_key, "Content-Type": "application/json"},
+        )
+        response.raise_for_status()
+        data = response.json()
+    return [
+        {"title": item.get("title"), "url": item.get("link"), "body": item.get("snippet")}
+        for item in (data.get("organic") or [])[:max_results]
+    ]
+
+
 # --------------------------------------------------------------------------- #
 #  Keyless providers (blocking, run in a worker thread)
 # --------------------------------------------------------------------------- #
 def _duckduckgo_sync(query: str, max_results: int) -> list[dict]:
-    """ddgs lookup with backend rotation (runs in a worker thread)."""
+    """ddgs lookup with backend rotation (runs in a worker thread).
+
+    DuckDuckGo itself blocks many cloud IPs, which is why the hosted app
+    returned "search unavailable". The Bing and Yahoo backends bundled with
+    ``ddgs`` use different endpoints and keep working, so they are tried first.
+    """
     from ddgs import DDGS
 
     last_error: Exception | None = None
-    for backend in ("auto", "html"):
+    # The ddgs package exposes brave, duckduckgo, grokipedia, mojeek, startpage,
+    # wikipedia and yahoo. "auto" tries all of them (10-13 s); yahoo and mojeek
+    # answer in 1-2 s and are not blocked from cloud IPs, so try them first.
+    for backend in ("yahoo", "mojeek", "startpage", "auto", "html"):
         try:
-            with DDGS(timeout=6) as ddgs:
+            with DDGS(timeout=7) as ddgs:
                 rows = list(ddgs.text(query, max_results=max_results, backend=backend))
             if rows:
                 return rows
@@ -183,6 +233,38 @@ def _duckduckgo_html_sync(query: str, max_results: int) -> list[dict]:
     return results
 
 
+def _jina_search_sync(query: str, max_results: int) -> list[dict]:
+    """DuckDuckGo HTML fetched through Jina Reader (keyless, different IP).
+
+    DuckDuckGo blocks many cloud IPs directly. r.jina.ai fetches the page from
+    its own servers and returns markdown, which keeps general web search
+    working on a hosted deployment without any API key.
+    """
+    raw = _http_get(
+        JINA_DDG_URL + urllib.parse.quote(query),
+        timeout=25,
+        headers={"Accept": "text/plain", "X-Return-Format": "markdown"},
+    )
+    if "Verifying you're not a bot" in raw or "CAPTCHA" in raw:
+        raise RuntimeError("DuckDuckGo served a captcha through the reader")
+
+    headings = list(re.compile(r"^##\s+\[(.+?)\]\((https?://[^)\s]+)\)\s*$", re.M).finditer(raw))
+    results: list[dict] = []
+    for index, match in enumerate(headings[:max_results]):
+        title = _clean(match.group(1))
+        link = html_lib.unescape(match.group(2))
+        if "uddg=" in link:
+            link = urllib.parse.unquote(
+                urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("uddg", [link])[0]
+            )
+        tail_end = headings[index + 1].start() if index + 1 < len(headings) else len(raw)
+        tail = raw[match.end() : tail_end]
+        snippets = re.findall(r"^\[([^\]]{40,})\]\(", tail, re.M)
+        body = re.sub(r"\*\*", "", _clean(snippets[0])) if snippets else ""
+        results.append({"title": title or "Untitled", "url": link, "body": body})
+    return results
+
+
 def _hackernews_sync(query: str, max_results: int) -> list[dict]:
     """Hacker News search (Algolia) - keyless and reliable from cloud hosts."""
     params = urllib.parse.urlencode(
@@ -216,13 +298,13 @@ def _hackernews_sync(query: str, max_results: int) -> list[dict]:
 
 _TECH_WORDS = (
     "python", "javascript", "typescript", "java", "golang", "rust", "react", "node",
-    "asyncio", "docker", "kubernetes", "sql", "database", "api", "error", "exception",
+    "asyncio", "docker", "kubernetes", "sql", "error", "exception",
     "traceback", "stack", "git", "linux", "windows", "pip", "npm", "css", "html",
-    "fastapi", "django", "flask", "autogen", "llm", "prompt", "token",
+    "fastapi", "django", "flask", "autogen",
 )
 
 _CODE_PHRASES = (
-    "not working", "doesn't work", "does not work", "how do i", "how to fix",
+    "not working", "doesn't work", "does not work", "how to fix",
     "install ", "compile", "syntax", "stack trace", "unit test", "code ",
 )
 
@@ -234,7 +316,7 @@ _DEFINITIONAL = (
 
 _NEWSY = (
     "news", "latest", "today", "tonight", "current", "price", "stock", "score",
-    "who won", "release date", "announced", "launch", "update", "2025", "2026", "2027",
+    "who won", "release date", "announced", "launch", "update",
 )
 
 
@@ -255,6 +337,48 @@ def _query_kind(query: str) -> str:
     if any(phrase in lowered for phrase in _DEFINITIONAL):
         return "define"
     return "general"
+
+
+_STOPWORDS = frozenset(
+    """a an and are as at be best by can could do does for from get give has have how
+    i in is it its me my of on or please show tell than that the their them then there
+    these this to was we were what when where which who why will with would you your
+    about into like more most new now some such just also very""".split()
+)
+
+
+def _terms(text: str) -> set[str]:
+    return {
+        word
+        for word in re.findall(r"[a-z0-9]{4,}", (text or "").lower())
+        if word not in _STOPWORDS
+    }
+
+
+def _relevant(rows: list[dict], query: str, kind: str = "general") -> bool:
+    """Reject a result set that shares almost nothing with the question.
+
+    A blocked search backend sometimes returns generic pages ("Best - Wikipedia")
+    instead of an error. Treating that as success is worse than trying the next
+    provider, because the model then has to excuse unrelated sources.
+    """
+    want = _terms(query)
+    if not want:
+        return True
+    if kind in ("news", "define"):
+        # Google News and Wikipedia search are already query-targeted; their
+        # wording often differs from the question ("Rayleigh scattering" for
+        # "why is the sky blue"), so a word check would reject good answers.
+        return bool(rows)
+    for row in rows[:5]:
+        title = _terms(str(row.get("title") or ""))
+        body = _terms(str(row.get("body") or ""))
+        # A generic page such as Wikipedia's "API" article matches one word by
+        # accident; require a real title match plus a second term overall.
+        need = 1 if len(want) <= 2 else 2
+        if (want & title) and len(want & (title | body)) >= need:
+            return True
+    return False
 
 
 def _stackoverflow_sync(query: str, max_results: int) -> list[dict]:
@@ -520,6 +644,10 @@ class SearchTools:
 
         if settings.tavily_api_key:
             answer = await self._search_tavily(query, max_results)
+        elif settings.brave_api_key:
+            answer = await self._search_keyed("Brave", _brave, query, max_results)
+        elif settings.serper_api_key:
+            answer = await self._search_keyed("Serper", _serper, query, max_results)
         else:
             answer = await self._search_free(query, max_results)
 
@@ -556,46 +684,50 @@ class SearchTools:
                 lines.append(f"   {snippet[:500]}")
         return "\n".join(lines) if lines else ""
 
+    async def _search_keyed(self, label: str, func, query: str, max_results: int) -> str:
+        """Use a free-tier API key when present; fall back to the keyless chain."""
+        try:
+            rows = await func(query, max_results)
+        except Exception as exc:  # noqa: BLE001 - never fail the whole request
+            logger.warning("%s search failed (%s); using the keyless fallbacks", label, exc)
+            return await self._search_free(query, max_results)
+        return _format(rows, label) or await self._search_free(query, max_results)
+
     async def _search_free(self, query: str, max_results: int) -> str:
         """Try the keyless providers in order; return the first useful answer."""
         providers = []
         if _github_target(query):
             providers.append(("GitHub", "github", _github_sync, _PROVIDER_TIMEOUT))
 
-        kind = _query_kind(query)
-        providers.append(("DuckDuckGo", "ddg", _duckduckgo_sync, 4.0))
-        if kind == "tech":
-            # Code questions: Q&A first, facts second, discussion last.
-            providers.extend(
-                [
-                    ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT),
-                    ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
-                    ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
-                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
-                ]
-            )
-        elif kind == "define":
-            # "Why is the sky blue": encyclopedic answer before headlines.
-            providers.extend(
-                [
-                    ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
-                    ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
-                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
-                ]
-            )
-        else:
-            providers.extend(
-                [
-                    ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT),
-                    ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT),
-                    ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT),
-                ]
-            )
-        providers.append(("DuckDuckGo (HTML)", "ddg-html", _duckduckgo_html_sync, _PROVIDER_TIMEOUT))
+        ddg = ("DuckDuckGo", "ddg", _duckduckgo_sync, 14.0)
+        jina = ("DuckDuckGo (reader)", "jina", _jina_search_sync, 25.0)
+        news = ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT)
+        stackoverflow = ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT)
+        wikipedia = ("Wikipedia", "wikipedia", _wikipedia_sync, _PROVIDER_TIMEOUT)
+        hackernews = ("Hacker News", "hackernews", _hackernews_sync, _PROVIDER_TIMEOUT)
+        ddg_html = ("DuckDuckGo (HTML)", "ddg-html", _duckduckgo_html_sync, _PROVIDER_TIMEOUT)
 
+        kind = _query_kind(query)
+        if kind == "news":
+            # Google News RSS is keyless and works from cloud hosts, while the
+            # general index is often blocked. Put it first for dated questions.
+            providers.extend([news, ddg, hackernews, ddg_html])
+        elif kind == "tech":
+            providers.extend([stackoverflow, ddg, jina, hackernews, news, ddg_html])
+        elif kind == "define":
+            # Encyclopedic questions are the one case where Wikipedia is right.
+            providers.extend([ddg, jina, wikipedia, news, hackernews, ddg_html])
+        else:
+            providers.extend([ddg, jina, news, hackernews, ddg_html])
+
+        fallback = ""
+        started = time.monotonic()
         for label, key, func, budget in providers:
             if _is_down(key):
                 continue
+            if time.monotonic() - started > 35:
+                logger.info("Search budget exhausted; using the best answer so far")
+                break
             try:
                 rows = await asyncio.wait_for(
                     asyncio.to_thread(func, query, max_results), timeout=budget
@@ -613,9 +745,13 @@ class SearchTools:
                 _mark_down(key)
                 continue
             answer = _format(rows or [], label)
-            if answer:
+            if not answer:
+                continue
+            if _relevant(rows or [], query, kind):
                 return answer
-        return ""
+            logger.info("%s returned unrelated results; trying the next provider", label)
+            fallback = fallback or answer
+        return fallback
 
     async def lookup_github(self, account: str, max_results: int = 5) -> str:
         """Look up a GitHub user or repository and return real metadata.
