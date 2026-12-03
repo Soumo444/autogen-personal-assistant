@@ -44,7 +44,7 @@ Gmail API  Calendar   Open-Meteo  Google News / HN / SO / Tavily
 | Component | Provider | Cost | Key needed |
 |---|---|---|---|
 | Orchestrator LLM | **OpenRouter** `baidu/ernie-5.5-flash-preview:free` | **Free** | 1 free key |
-| Web search | DuckDuckGo/Yahoo · Jina Reader · Google News · Hacker News · Stack Overflow (keyless) / Brave or Tavily (optional) | **Free** | none |
+| Web search | DuckDuckGo/Yahoo · Jina Reader · Google News · Bing News · Hacker News · Stack Overflow (keyless) / Brave or Tavily (optional) | **Free** | none |
 | Weather | Open-Meteo → wttr.in → MET Norway | **Free** | none |
 | Gmail + Calendar | Google APIs | **Free** | OAuth app (free) |
 | Slack | Events API or **Socket Mode** | **Free** | free app |
@@ -325,6 +325,8 @@ assistant says live weather is briefly unavailable — it never shows an error c
 2. **DuckDuckGo through Jina Reader** (`r.jina.ai`, keyless) — a different egress
    IP, so it keeps working when direct DuckDuckGo is blocked.
 3. **Google News RSS** — first choice for news and "who won…" questions.
+   **Bing News RSS** answers the same questions from a different network when
+   Google News blocks the host's IP (it does on Render).
 4. **Stack Overflow** — first choice for programming questions.
 5. **Hacker News** and **Wikipedia** — discussion and encyclopedic facts.
 

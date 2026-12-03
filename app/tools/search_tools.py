@@ -739,8 +739,8 @@ class SearchTools:
         if _github_target(query):
             providers.append(("GitHub", "github", _github_sync, _PROVIDER_TIMEOUT))
 
-        ddg = ("DuckDuckGo", "ddg", _duckduckgo_sync, 14.0)
-        jina = ("DuckDuckGo (reader)", "jina", _jina_search_sync, 25.0)
+        ddg = ("DuckDuckGo", "ddg", _duckduckgo_sync, 10.0)
+        jina = ("DuckDuckGo (reader)", "jina", _jina_search_sync, 20.0)
         news = ("Google News", "news", _google_news_sync, _PROVIDER_TIMEOUT)
         bing_news = ("Bing News", "bing-news", _bing_news_sync, _PROVIDER_TIMEOUT)
         stackoverflow = ("Stack Overflow", "stackoverflow", _stackoverflow_sync, _PROVIDER_TIMEOUT)
