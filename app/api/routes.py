@@ -103,6 +103,7 @@ async def probe_search(request: Request, q: str) -> dict:
                 "s": round(time.monotonic() - started, 1),
                 "first": (rows[0].get("title") or "")[:70] if rows else "",
                 "url": (rows[0].get("url") or "")[:80] if rows else "",
+                "raw": "" if rows else probe.LAST.get(name, "")[:1500],
             }
         except Exception as exc:
             out[name] = {

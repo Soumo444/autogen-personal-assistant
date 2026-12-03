@@ -27,12 +27,20 @@ def _get(url: str, timeout: float = 15.0, headers: dict | None = None, data: byt
         return response.read().decode("utf-8", "replace")
 
 
+LAST: dict[str, str] = {}
+
+
+def _record(name: str, body: str) -> None:
+    LAST[name] = body[:20000]
+
+
 def _strip(value: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html_lib.unescape(value or ""))).strip()
 
 
 def mojeek(query: str, n: int) -> list[dict]:
     body = _get("https://www.mojeek.com/search?" + urllib.parse.urlencode({"q": query}))
+    _record("mojeek", body)
     rows = []
     for match in re.finditer(
         r'<a class="ob"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?<p class="s">(.*?)</p>',
@@ -78,6 +86,7 @@ def lite_ddg(query: str, n: int) -> list[dict]:
 
 def bing_html(query: str, n: int) -> list[dict]:
     body = _get("https://www.bing.com/search?" + urllib.parse.urlencode({"q": query, "setlang": "en"}))
+    _record("bing_html", body)
     if "captcha" in body.lower() and "challenge" in body.lower():
         raise RuntimeError("bot challenge")
     rows = []
@@ -135,6 +144,7 @@ def qwant(query: str, n: int) -> list[dict]:
 
 def marginalia(query: str, n: int) -> list[dict]:
     body = _get("https://search.marginalia.nu/search?" + urllib.parse.urlencode({"query": query}))
+    _record("marginalia", body)
     rows = []
     for match in re.finditer(r'<a[^>]+href="(https?://[^"]+)"[^>]*class="[^"]*title[^"]*"[^>]*>(.*?)</a>', body, re.S):
         rows.append({"title": _strip(match.group(2)), "url": match.group(1), "body": ""})
@@ -149,6 +159,7 @@ def jina_plain(query: str, n: int) -> list[dict]:
         headers={"Accept": "text/plain"},
         timeout=20,
     )
+    _record("jina_plain", body)
     rows = []
     for match in re.finditer(r"^##\s+\[(.+?)\]\((https?://[^)]+)\)", body, re.M):
         rows.append({"title": _strip(match.group(1)), "url": match.group(2), "body": ""})
