@@ -35,6 +35,14 @@ def test_clean_model_text_strips_reasoning_marker():
     assert clean_model_text("<|channel|>plain") == "plain"
 
 
+def test_clean_model_text_strips_autogen_stop_word():
+    assert clean_model_text("It is 19 C and dry.\n\nTERMINATE") == "It is 19 C and dry."
+    assert clean_model_text("Done.TERMINATE.") == "Done."
+    assert clean_model_text("TERMINATE") == ""
+    # Ordinary prose that merely ends with the verb must survive untouched.
+    assert clean_model_text("Click the button to terminate.") == "Click the button to terminate."
+
+
 def test_final_text_keeps_a_clean_answer():
     from autogen_agentchat.base import TaskResult
     from autogen_agentchat.messages import TextMessage

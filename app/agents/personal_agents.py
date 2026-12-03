@@ -55,11 +55,16 @@ def _now_line() -> str:
 
 _UNPARSED_CALL = re.compile(r"<tool_call>|<\|tool_call\|>|<function=")
 _HARMONY_NOISE = re.compile(r"<\|[a-z_]+\|>|</think\s*>?")
+# AutoGen's stop word sometimes survives the stream ("…rain.\n\nTERMINATE.").
+# Uppercase only, so ordinary prose that ends with the verb still survives.
+_TERMINATE_TAIL = re.compile(r"\s*TERMINATE[.\s]*$")
 
 
 def clean_model_text(text: str) -> str:
     """Remove harmony/reasoning scaffolding that free models sometimes emit."""
-    return _HARMONY_NOISE.sub("", text or "").strip()
+    cleaned = _HARMONY_NOISE.sub("", text or "")
+    cleaned = _TERMINATE_TAIL.sub("", cleaned)
+    return cleaned.strip()
 
 
 _DOMAIN_WORDS: dict[str, tuple[str, ...]] = {
