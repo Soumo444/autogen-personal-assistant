@@ -27,6 +27,10 @@ from app.config import settings
 from app.services.logging_service import agent_logger
 from app.services import google_auth
 from app.tools import calendar_tools, email_tools, search_tools, weather_tools
+# `email_tools` above is the GmailTools instance (app/tools/__init__.py exports it),
+# so module-level helpers must be imported from the submodule directly.
+from app.tools.email_tools import clear_request_text as _clear_email_request
+from app.tools.email_tools import set_request_text as _set_email_request
 
 logger = logging.getLogger(__name__)
 
@@ -505,7 +509,7 @@ class PersonalAssistantOrchestrator:
             # Set inside the lock: the pointer is process-wide, so it must not be
             # swapped while another run is using it.
             google_auth.set_active_user(user)
-            email_tools.set_request_text(task)
+            _set_email_request(task)
             full_task = self._task_with_context(task, session_id)
             fast = self._use_fast_path(task)
             agent_logger.run_started(session_id, task)
@@ -553,7 +557,7 @@ class PersonalAssistantOrchestrator:
                         await self._team.reset()
                 except Exception:  # pragma: no cover
                     logger.exception("Agent reset failed")
-                email_tools.clear_request_text()
+                _clear_email_request()
                 google_auth.clear_active_user()
                 logger.info(
                     "run | session=%s | path=%s | %.1fs",

@@ -230,6 +230,48 @@ def test_reply_threads_to_the_sender(monkeypatch):
     assert "Thanks, see you then." in body
 
 
+def test_run_sets_and_clears_the_email_request_context(monkeypatch):
+    """The recipient guard reads the user's request; the runner must supply it.
+
+    Regression: `email_tools` is the GmailTools *instance* in personal_agents,
+    so calling a module-level helper through it crashed every live chat.
+    """
+    import importlib
+
+    from app.agents import personal_agents as pa
+
+    email_mod = importlib.import_module("app.tools.email_tools")
+    orchestrator = pa.PersonalAssistantOrchestrator()
+    seen: dict = {}
+
+    class _FakeAgent:
+        async def run(self, task=None):
+            seen["context"] = email_mod.current_request_text()
+            return None
+
+    async def _fake_start():
+        orchestrator._team = object()
+
+    def _fake_build_direct(profile):
+        seen["profile"] = profile
+        return _FakeAgent()
+
+    monkeypatch.setattr(orchestrator, "start", _fake_start)
+    monkeypatch.setattr(orchestrator, "_direct", object())
+    monkeypatch.setattr(orchestrator, "build_direct", _fake_build_direct)
+    monkeypatch.setattr(orchestrator, "_task_with_context", lambda task, sid: task)
+    monkeypatch.setattr(orchestrator, "_remember", lambda *a, **k: None)
+    monkeypatch.setattr(pa.agent_logger, "run_started", lambda *a, **k: None)
+    monkeypatch.setattr(pa.agent_logger, "run_finished", lambda *a, **k: None)
+
+    task = "check my mail and make my reminder in calendar"
+    asyncio.run(orchestrator.run(task, "test-session", user=None))
+
+    assert seen["profile"] == "all"
+    assert seen["context"] == task
+    assert email_mod.current_request_text() == ""
+
+
 def test_delete_uses_trash_by_default_and_delete_when_permanent(monkeypatch):
     calls: list[str] = []
 
