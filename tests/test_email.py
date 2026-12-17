@@ -88,3 +88,177 @@ def test_multiple_recipients_are_accepted_and_bad_ones_are_named(monkeypatch):
     bad = asyncio.run(run("a@example.com, not-an-address"))
     assert "not-an-address" in bad
     assert "valid email" in bad.lower()
+
+
+# --------------------------------------------------------------------------- #
+#  Body writing
+# --------------------------------------------------------------------------- #
+def test_literal_backslash_n_becomes_a_real_line_break():
+    text = email_tools._plain(
+        "Hi Soumo,\\n\\nThe meeting is at 5 PM.\\n\\nRegards,\\nSoumojit Sarkar"
+    )
+    assert "\\n" not in text
+    assert "Hi Soumo,\n\nThe meeting is at 5 PM." in text
+    assert text.endswith("Soumojit Sarkar")
+
+
+def test_markdown_never_reaches_the_recipient():
+    text = email_tools._plain("**Important**\n- first point\n`code`\n## Heading")
+    assert "**" not in text
+    assert "`" not in text
+    assert "##" not in text
+    assert "• first point" in text
+
+
+def test_signoff_is_added_only_when_missing():
+    assert email_tools._ensure_signoff("Short note.").endswith("Regards,")
+    already = "Bye.\n\nRegards,\nSoumo"
+    assert email_tools._ensure_signoff(already) == already
+
+
+def test_subject_ignores_literal_newlines():
+    assert email_tools._clean_subject("Meeting\\ntomorrow", "") == "Meeting tomorrow"
+
+
+# --------------------------------------------------------------------------- #
+#  Recipients
+# --------------------------------------------------------------------------- #
+def test_recipient_must_come_from_the_request(monkeypatch):
+    monkeypatch.setattr(email_tools, "_own_address", lambda: "me@example.com")
+    email_tools.set_request_text("mail priya@example.com about the meeting")
+    try:
+        prepared, error = email_tools._prepare("me@example.com", "", "Body")
+        assert prepared is None
+        assert "priya@example.com" in error
+
+        prepared, error = email_tools._prepare("priya@example.com", "", "Body")
+        assert error is None
+        assert prepared["to"] == "priya@example.com"
+    finally:
+        email_tools.clear_request_text()
+
+
+def test_signed_in_account_is_allowed_only_when_the_user_says_me(monkeypatch):
+    monkeypatch.setattr(email_tools, "_own_address", lambda: "me@example.com")
+
+    email_tools.set_request_text("email me the weather summary")
+    try:
+        prepared, error = email_tools._prepare("me@example.com", "", "Body")
+        assert error is None and prepared["to"] == "me@example.com"
+    finally:
+        email_tools.clear_request_text()
+
+    email_tools.set_request_text("send the update to priya@example.com")
+    try:
+        prepared, error = email_tools._prepare("me@example.com", "", "Body")
+        assert prepared is None and "signed-in" in error
+    finally:
+        email_tools.clear_request_text()
+
+
+def test_send_email_stops_before_gmail_when_the_recipient_is_wrong(monkeypatch):
+    monkeypatch.setattr(email_tools, "_own_address", lambda: "me@example.com")
+    email_tools.set_request_text("send an update to priya@example.com")
+    try:
+        reply = asyncio.run(
+            email_tools.email_tools.send_email("me@example.com", "", "Body")
+        )
+    finally:
+        email_tools.clear_request_text()
+    assert reply.startswith("Error:")
+    assert "priya@example.com" in reply
+
+
+# --------------------------------------------------------------------------- #
+#  Reply / delete
+# --------------------------------------------------------------------------- #
+def test_reply_threads_to_the_sender(monkeypatch):
+    sent: dict = {}
+
+    class _Req:
+        def __init__(self, result):
+            self.result = result
+
+        def execute(self):
+            return self.result
+
+    class _Svc:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def get(self, **kwargs):
+            return _Req(
+                {
+                    "threadId": "thread-1",
+                    "payload": {
+                        "headers": [
+                            {"name": "From", "value": "Priya <priya@example.com>"},
+                            {"name": "Subject", "value": "Meeting"},
+                            {"name": "Message-ID", "value": "<abc@mail.example.com>"},
+                        ]
+                    },
+                }
+            )
+
+        def send(self, **kwargs):
+            sent.update(kwargs)
+            return _Req({"id": "sent-1"})
+
+    async def _service():
+        return _Svc()
+
+    monkeypatch.setattr(email_tools, "_gmail_service", _service)
+    monkeypatch.setattr(email_tools, "_own_address", lambda: "me@example.com")
+
+    reply = asyncio.run(
+        email_tools.email_tools.reply_email("msg-1", "Thanks, see you then.")
+    )
+    assert "Reply sent to priya@example.com" in reply
+
+    import email as email_lib
+
+    raw = base64.urlsafe_b64decode(sent["body"]["raw"])
+    message = email_lib.message_from_bytes(raw)
+    assert message["To"] == "priya@example.com"
+    assert message["Subject"] == "Re: Meeting"
+    assert message["In-Reply-To"] == "<abc@mail.example.com>"
+    assert sent["body"]["threadId"] == "thread-1"
+    body = message.get_payload(decode=True).decode("utf-8")
+    assert "Thanks, see you then." in body
+
+
+def test_delete_uses_trash_by_default_and_delete_when_permanent(monkeypatch):
+    calls: list[str] = []
+
+    class _Req:
+        def execute(self):
+            return {}
+
+    class _Svc:
+        def users(self):
+            return self
+
+        def messages(self):
+            return self
+
+        def trash(self, **kwargs):
+            calls.append("trash")
+            return _Req()
+
+        def delete(self, **kwargs):
+            calls.append("delete")
+            return _Req()
+
+    async def _service():
+        return _Svc()
+
+    monkeypatch.setattr(email_tools, "_gmail_service", _service)
+
+    assert "Trash" in asyncio.run(email_tools.email_tools.delete_email("m1"))
+    assert "permanently" in asyncio.run(
+        email_tools.email_tools.delete_email("m1", permanent=True)
+    )
+    assert calls == ["trash", "delete"]

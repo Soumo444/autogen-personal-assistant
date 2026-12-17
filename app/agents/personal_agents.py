@@ -68,7 +68,17 @@ def clean_model_text(text: str) -> str:
 
 
 _DOMAIN_WORDS: dict[str, tuple[str, ...]] = {
-    "email": ("email", "gmail", "inbox", "mailbox", "unread", "sender", "attachment"),
+    "email": (
+        "email",
+        "mail",
+        "gmail",
+        "inbox",
+        "mailbox",
+        "unread",
+        "sender",
+        "attachment",
+        "draft",
+    ),
     "calendar": (
         "calendar",
         "meeting",
@@ -119,17 +129,18 @@ def _direct_profile(task: str) -> str:
     if not hits:
         return "all"
     # "latest email from X" also looks like a search, but the mailbox is the
-    # point. Weather/calendar stay combined because they are often an action on
-    # top of a mail request. An explicit "search the web and email me" keeps the
-    # full toolset, since it genuinely needs two domains.
-    if "email" in hits:
-        wants_web = re.search(
-            r"search (?:the )?(?:web|internet|online)|google |look up (?:online|on the web)",
-            lowered,
-        )
-        if not ({"weather", "calendar"} & set(hits)) and not wants_web:
-            return "email"
-    return hits[0] if len(hits) == 1 else "all"
+    # point. Anything that also touches calendar, weather or the web needs the
+    # full toolset: "check my mail and put it in my calendar" must not run with
+    # calendar tools alone (that is what produced "email tools are unavailable").
+    wants_web = re.search(
+        r"search (?:the )?(?:web|internet|online)|google |look up (?:online|on the web)",
+        lowered,
+    )
+    if "email" in hits and not wants_web and set(hits) <= {"email", "search"}:
+        return "email"
+    if len(hits) == 1:
+        return hits[0]
+    return "all"
 
 
 class PersonalAssistantOrchestrator:
@@ -171,9 +182,55 @@ class PersonalAssistantOrchestrator:
 
     def _tool_sets(self):
         gmail_tools = [
-            FunctionTool(email_tools.search_emails, description="Search the mailbox and list matching emails."),
-            FunctionTool(email_tools.read_email, description="Read one email in full by message id."),
-            FunctionTool(email_tools.send_email, description="Send an email to one or more recipients."),
+            FunctionTool(
+                email_tools.search_emails,
+                description="Search the mailbox and list matching emails with their ids.",
+            ),
+            FunctionTool(
+                email_tools.read_email,
+                description="Read one email in full by message id.",
+            ),
+            FunctionTool(
+                email_tools.send_email,
+                description=(
+                    "Send a new email. The recipient must be an address the user wrote "
+                    "in this request or gave earlier; never the signed-in account unless "
+                    "the user said 'me'."
+                ),
+            ),
+            FunctionTool(
+                email_tools.reply_email,
+                description=(
+                    "Reply to an existing email in the same thread, addressed to its "
+                    "sender. Use this for 'reply to him/her' instead of send_email."
+                ),
+            ),
+            FunctionTool(
+                email_tools.create_draft,
+                description="Save a new draft without sending it.",
+            ),
+            FunctionTool(
+                email_tools.update_draft,
+                description="Change the recipients, subject or body of an existing draft.",
+            ),
+            FunctionTool(
+                email_tools.send_draft,
+                description="Send a draft that was created or edited earlier.",
+            ),
+            FunctionTool(
+                email_tools.edit_email,
+                description=(
+                    "Correct a message. Gmail cannot edit sent mail, so this saves a "
+                    "corrected draft and reports its draft id."
+                ),
+            ),
+            FunctionTool(
+                email_tools.delete_email,
+                description=(
+                    "Delete an email: moves it to Trash by default, permanently when "
+                    "permanent=true."
+                ),
+            ),
         ]
         calendar_tools_set = [
             FunctionTool(calendar_tools.list_events, description="List calendar events in a time window."),
@@ -448,6 +505,7 @@ class PersonalAssistantOrchestrator:
             # Set inside the lock: the pointer is process-wide, so it must not be
             # swapped while another run is using it.
             google_auth.set_active_user(user)
+            email_tools.set_request_text(task)
             full_task = self._task_with_context(task, session_id)
             fast = self._use_fast_path(task)
             agent_logger.run_started(session_id, task)
@@ -495,6 +553,7 @@ class PersonalAssistantOrchestrator:
                         await self._team.reset()
                 except Exception:  # pragma: no cover
                     logger.exception("Agent reset failed")
+                email_tools.clear_request_text()
                 google_auth.clear_active_user()
                 logger.info(
                     "run | session=%s | path=%s | %.1fs",

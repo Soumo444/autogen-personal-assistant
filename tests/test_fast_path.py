@@ -58,6 +58,13 @@ def test_direct_profile_keeps_everything_when_ambiguous():
     assert _direct_profile("hello there") == "all"
 
 
+def test_mail_plus_calendar_must_keep_gmail_tools():
+    # This exact shape used to route to the calendar-only agent, so the model
+    # answered "email tools are currently unavailable".
+    assert _direct_profile("check my mail and make my reminder in calendar") == "all"
+    assert _direct_profile("read my latest mail then book a meeting tomorrow") == "all"
+
+
 def test_several_emails_stay_on_the_direct_worker(orch):
     task = (
         "Send two short emails now: one to a@example.com saying 'first', "

@@ -169,6 +169,19 @@ writes a sensible subject when you did not give one, sends every requested mail
 in the same run, and only asks a question when a recipient address is genuinely
 missing.
 
+**Email safety and tools.** Gmail tools: `search_emails`, `read_email`,
+`send_email`, `reply_email`, `create_draft`, `update_draft`, `send_draft`,
+`edit_email`, `delete_email`. Bodies are normalised before sending (literal `\n`
+becomes a real line break, markdown is stripped, a sign-off is added if missing).
+A recipient must be an address the user actually wrote in the request; the
+signed-in account is never used as a fallback, so the assistant cannot silently
+mail yourself. Replies stay in the original thread. Gmail cannot edit sent mail,
+so `edit_email` saves a corrected draft for `send_draft`; `delete_email` moves a
+message to Trash, or deletes it permanently with `permanent=true`. Transient
+Gmail errors are retried and an expired token is refreshed once. A request that
+mixes mail with calendar/weather keeps the full toolset, so "check my mail and
+add a reminder" can use both.
+
 ---
 
 ## 3. Quick start (5 minutes)
@@ -362,7 +375,7 @@ app/
 │   ├── personal_agents.py   PersonalAssistantOrchestrator (Magentic-One)
 │   └── prompts.py           agent descriptions + system prompts
 ├── tools/
-│   ├── email_tools.py       GmailTools   (search / read / send)
+│   ├── email_tools.py       GmailTools   (search / read / send / reply / drafts / edit / delete)
 │   ├── calendar_tools.py    CalendarTools(list / create / free slots)
 │   ├── weather_tools.py     WeatherTools (Open-Meteo → wttr.in → MET Norway)
 │   └── search_tools.py      SearchTools  (DuckDuckGo/Jina → news → HN → SO)

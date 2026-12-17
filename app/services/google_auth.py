@@ -223,7 +223,15 @@ def _load_user_credentials(uid: str) -> Credentials:
 
     if creds.expired and creds.refresh_token:
         logger.info("Refreshing Google credentials for session %s", uid[:8])
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+        except Exception as exc:
+            # Revoked or expired refresh token: say what the user can do, not
+            # what Google's exception class is called.
+            logger.info("Google refresh failed for session %s: %s", uid[:8], type(exc).__name__)
+            raise GoogleNotConnected(
+                "Your Google access expired or was revoked. Click 'Connect Google' to sign in again."
+            ) from exc
         save_user_token(uid, creds, data.get("email", ""))
     if not creds.valid:
         raise GoogleNotConnected(
@@ -241,7 +249,14 @@ def _load_owner_credentials() -> Credentials:
     creds = Credentials.from_authorized_user_file(str(token_path), settings.scopes)
     if creds.expired and creds.refresh_token:
         logger.info("Refreshing the owner Google token")
-        creds.refresh(Request())
+        try:
+            creds.refresh(Request())
+        except Exception as exc:
+            logger.info("Owner Google refresh failed: %s", type(exc).__name__)
+            raise GoogleNotConnected(
+                "The saved Google account needs to be reconnected. "
+                "Click 'Connect Google' to sign in again."
+            ) from exc
         token_path.write_text(creds.to_json(), encoding="utf-8")
     if not creds.valid:
         raise GoogleNotConnected(
